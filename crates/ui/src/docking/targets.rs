@@ -202,9 +202,14 @@ pub fn tab_insertion_marker<P: Eq>(target: &DropTarget<P>, before: Option<&P>) -
     let rtl = target.right_to_left;
     let leading = |rect: &Rect| if rtl { rect.right() } else { rect.left() };
     let visible = || target.tabs.iter().filter(|(_, rect)| usable(*rect)).map(|(_, rect)| rect);
+    // Between two tabs that stand apart, the middle.
+    let between = |index: usize, rect: &Rect| {
+        let last = target.tabs.get(..index)?.iter().rev().find(|(_, rect)| usable(*rect)).map(|(_, rect)| rect)?;
+        Some((leading(rect) + if rtl { last.left() } else { last.right() }) * 0.5)
+    };
     let x = index
-        .and_then(|index| target.tabs.get(index..))
-        .and_then(|tabs| tabs.iter().find(|(_, rect)| usable(*rect)).map(|(_, rect)| leading(rect)))
+        .and_then(|index| target.tabs.get(index..).map(|tabs| (index, tabs)))
+        .and_then(|(index, tabs)| tabs.iter().find(|(_, rect)| usable(*rect)).map(|(_, rect)| between(index, rect).unwrap_or_else(|| leading(rect))))
         .unwrap_or_else(|| {
             if rtl {
                 visible().map(|rect| rect.left()).fold(strip.right(), f32::min).max(strip.left())

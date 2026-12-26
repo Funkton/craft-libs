@@ -2775,3 +2775,24 @@ fn a_bar_drag_the_window_system_moves_ends_once_on_the_first_release_reported() 
     d.settle();
     assert_eq!(window(&d, 5).native, native);
 }
+
+#[test]
+/// The only tab of a native window finds its target at the pointer: the middle of a body joins
+/// it straight after a place was open over it.
+fn a_native_windows_only_tab_joins_a_body_after_a_place_was_open_over_it() {
+    let layout = Layout { root: Some(tabs(&[1])), floating: vec![Floating::single(vec![7], 0, [900.0, 80.0, 240.0, 200.0])] };
+    let mut d = DockDriver::new(layout, Content::default())
+        .with_style(|s| (s.target_hold, s.target_delay, s.title_bar_docks) = (4.0, 0.15, false))
+        .with_native_host(ORIGIN);
+    d.host().moves_windows = true;
+    let id = window(&d, 7).id;
+    let from = pos2(15.0, TAB_ROW);
+    d.window_step(id, vec![Event::PointerMoved(from), button(from, true)]);
+    for at in [pos2(400.0, 60.0), pos2(400.0, 250.0)] {
+        d.window_pointer(id, ORIGIN + at.to_vec2());
+        d.window_pointer(id, ORIGIN + at.to_vec2());
+    }
+    let local = d.window_local(id, ORIGIN + vec2(400.0, 250.0)).unwrap();
+    let out = d.window_release(id, local);
+    assert!(matches!(window_move(&out), Some(Target::At { anchor: 1, placement: Placement::Split(super::Zone::Center) })), "{:?}", out.actions);
+}

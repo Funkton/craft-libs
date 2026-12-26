@@ -39,16 +39,20 @@ in-window floating window in the host's look; `paint_drag_ghost` and
 `paint_drop_preview` do the same for a drag. Each returns whether it painted, and
 the stock look follows when it did not. Input stays with the library.
 `group_lead_width`/`group_lead` give the host room before a group's first tab, and
-`DockStyle::tab_inset` starts the tabs below the top of their strip.
+`DockStyle::tab_inset` starts the tabs below the top of their strip, `tab_gap` parts them,
+and `hovered_text` is the name of one under the pointer.
 `strip_moves_window` makes the strip of an in-window floating window its title bar.
+`strip_drags_group` off leaves a group to be dragged by its tabs alone.
 `double_click_minimizes` and `auto_collapse_item` turn off that gesture and that item
 of a column's menu.
 
 `DockStyle::target_hold` and `target_delay` keep a drag's drop while the pointer
 stays near it, over a still copy of the layout; the middle of a body always joins
-its group. `stock_tab_menu` leaves the
+its group. `open_place_holds` off lets the drop go as soon as the pointer is in another
+zone, also inside the place that is open. `stock_tab_menu` leaves the
 library's items out of a tab's menu, and `menu_style` with `menu_divider` styles
-every menu the area opens. All are off by default.
+every menu the area opens. All are off by default, but for `strip_drags_group`,
+`open_place_holds` and `stock_tab_menu`, which are on and keep the stock behaviour.
 
 Compatibility and target-size audit: before these hooks, resizable frames already
 reserved a 4 pt top band. That remains the default; `false` is the new host opt-out.

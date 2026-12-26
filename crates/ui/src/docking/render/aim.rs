@@ -4,8 +4,9 @@
 //! A drag finds its target at the pointer, and what it previews opens room and moves what is
 //! under the pointer. So the point that chose the previewed drop goes on finding it for as long
 //! as the pointer stays in or near the zone that chose it, or the place the drop opens. That
-//! place gives way where the pointer is in the middle of a body that joins its group, so a place
-//! opened over half of a body leaves its middle to be joined. Another
+//! place gives way where the pointer is in the middle of a body that joins its group, or that has
+//! the dragged tab already, so a place opened over half of a body leaves its middle to be joined.
+//! With [`crate::docking::DockStyle::open_place_holds`] off it keeps nothing. Another
 //! drop is previewed only once the pointer has been over it for the delay. The zones overlap and
 //! give way to one another, so none has a shape to measure: how near the pointer is to a zone is
 //! found by asking what is at points around it.
@@ -19,8 +20,8 @@ use crate::docking::{Action, Drag, GroupDrag, GroupGesture, Layout, Node, Permis
 
 /// What a drop at a point would do.
 pub(super) enum Found<P> {
-    /// Nothing: the thing stays where it is.
-    Home,
+    /// Nothing: the thing stays where it is. `joins`: as a tab of the group that has it.
+    Home { joins: bool },
     /// Float it at the pointer.
     Float,
     /// `action`, which opens `space` for it, or joins a group and opens none.
@@ -107,8 +108,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         let now = ctx.input(|i| i.time);
         // The landing at a point, and the place it opens.
         let look = |at: Pos2| match find(self, at) {
-            Found::Home if drag.home.is_some() => (Landing::Home, None),
-            Found::Home | Found::Float => (Landing::Float, None),
+            Found::Home { .. } if drag.home.is_some() => (Landing::Home, None),
+            Found::Home { .. } | Found::Float => (Landing::Float, None),
             Found::Drop { action, opens } => {
                 let mut after = self.layout.clone();
                 match after.apply_with_permissions(action.clone(), |p: &P| -> Permissions { self.permissions(p) }) {
@@ -143,7 +144,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
                 points.into_iter().any(|at| look(at).0.same(landing))
             };
             // The middle of a body, whatever is open over it.
-            let joins = !self.in_tab_strip(drag.pointer) && matches!(find(self, drag.pointer), Found::Drop { opens: false, .. });
+            let joins = !self.in_tab_strip(drag.pointer)
+                && matches!(find(self, drag.pointer), Found::Drop { opens: false, .. } | Found::Home { joins: true });
+            let holds = self.style.open_place_holds && !joins;
             let close = |rect: Option<Rect>| rect.is_some_and(|rect| rect.distance_to_pos(drag.pointer) <= hold);
             let unmoved = drag.home.is_some() && drag.pointer.distance(drag.origin) <= ctx.options(|o| o.input_options.max_click_dist);
             let kept = match &aiming.shown {
@@ -153,7 +156,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
                 (landing, at) => {
                     let (own, action) = look(*at);
                     // Something else changed the layout under the drag: what was shown is gone.
-                    own.same(landing) && ((!joins && close(action.and_then(|action| self.result_rect(action, drag.members)))) || near(landing))
+                    own.same(landing) && ((holds && close(action.and_then(|action| self.result_rect(action, drag.members)))) || near(landing))
                 }
             };
             let over = if unmoved {
@@ -230,14 +233,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         };
         self.aim(ctx, &aimed, |r, at| {
             if let Some((action, _)) = r.dock_tab_proposal(&drag.panel, at) {
-                return action.map_or(Found::Home, |action| Found::Drop { action, opens: true });
+                return action.map_or(Found::Home { joins: false }, |action| Found::Drop { action, opens: true });
             }
             match r.tab_proposal(&drag.panel, at) {
                 Some(to) if !to.noop => Found::Drop {
                     opens: opens(&to.placement),
                     action: Action::Move { panel: drag.panel.clone(), anchor: to.anchor, placement: to.placement },
                 },
-                Some(_) => Found::Home,
+                Some(to) => Found::Home { joins: !opens(&to.placement) },
                 None => Found::Float,
             }
         })
@@ -259,13 +262,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         };
         self.aim(ctx, &aimed, |r, at| {
             if let Some((action, _)) = r.dock_group_proposal(drag, at) {
-                return action.map_or(Found::Home, |action| Found::Drop { action, opens: true });
+                return action.map_or(Found::Home { joins: false }, |action| Found::Drop { action, opens: true });
             }
             match r.group_proposal(drag, at) {
                 Some(to) if !to.noop => {
                     Found::Drop { opens: opens(&to.placement), action: group_action(drag, Target::At { anchor: to.anchor, placement: to.placement }) }
                 }
-                Some(_) => Found::Home,
+                Some(_) => Found::Home { joins: false },
                 None => Found::Float,
             }
         })

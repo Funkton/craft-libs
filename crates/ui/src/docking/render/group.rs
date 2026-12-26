@@ -100,7 +100,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         let bar_width = self.style.drag_bar_width.clamp(0.0, (strip.width() - header_width).max(0.0));
         let room = (strip.width() - header_width - bar_width).max(0.0);
         let requested = self.content.group_lead_width(panels, selected, floating, strip.width());
-        let least = self.style.min_tab_width + if panels.len() > 1 { OVERFLOW_WIDTH } else { 0.0 };
+        // A tab is fitted with the gap after it.
+        let gap = self.style.tab_gap;
+        let least = self.style.min_tab_width + gap + if panels.len() > 1 { OVERFLOW_WIDTH } else { 0.0 };
         let lead_width = if requested.is_finite() { requested.clamp(0.0, (room - least).max(0.0)) } else { 0.0 };
         if lead_width > 0.0 {
             let lead = mirror(Rect::from_min_size(strip.min, vec2(lead_width, strip.height())));
@@ -118,6 +120,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
                     .x
                     + TAB_PADDING
                     + self.close_width(p)
+                    + gap
             })
             .collect();
         let wanted = self.content.group_extra_tabs_width(panels, selected, floating);
@@ -125,13 +128,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         // The widest tabs shrink first, to a common width no narrower than `min_tab_width`; only
         // when every tab at that width cannot fit do the rest go to the overflow menu. A tab
         // narrower than its name cuts it with "…" and names it in a tooltip.
-        let (fit, extra_width) = fit_with_extra(&widths, active, tabs_width, wanted, self.style.min_tab_width);
+        let (fit, extra_width) = fit_with_extra(&widths, active, tabs_width, wanted, self.style.min_tab_width + gap);
         let owner = TabGroup { panels, selected, minimized, kind, rect };
         let mut x = first_tab.x;
         let mut shown = Vec::new();
         for (index, width) in &fit.shown {
             let Some(panel) = panels.get(*index) else { continue };
-            let tab = mirror(Rect::from_min_size(pos2(x, strip.top()), vec2(*width, strip.height())));
+            let tab = mirror(Rect::from_min_size(pos2(x, strip.top()), vec2((*width - gap).max(0.0), strip.height())));
             self.tab(ui, panel, tab, *index == active, rect, Some(&owner));
             shown.push((panel.clone(), tab));
             x += width;
@@ -257,13 +260,22 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
     /// or Space) or the top border band (`drag-border`: drag only). Both move the whole group;
     /// a left click on the bar only focuses it. Only an `accessible` handle takes focus and is in
     /// the accessibility tree, so each group is announced once: the band, which has no keyboard
-    /// function, only where no bar is drawn. Returns whether the handle is drawn.
+    /// function, only where no bar is drawn. With [`crate::docking::DockStyle::strip_drags_group`]
+    /// off neither drags the group, and the band is there only where it moves a window. Returns
+    /// whether the handle is drawn.
     fn group_handle(&mut self, ui: &mut Ui, name: &'static str, hit: Rect, owner: &TabGroup<'_, P>, movable: bool, accessible: bool) -> bool {
         if !crate::docking::targets::usable(hit) {
             return false;
         }
         let bar = name == "drag-bar";
+        let window = self.window_of_strip(owner);
+        let drags = self.style.strip_drags_group || window.is_some();
+        if !bar && !drags {
+            return false;
+        }
+        let movable = movable && drags;
         let sense = match (bar, accessible) {
+            (true, _) if !drags => Sense::click(),
             (true, _) => Sense::click_and_drag(),
             (false, true) => Sense::drag(),
             (false, false) => Sense::DRAG,
@@ -274,7 +286,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         if accessible {
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), self.move_group_name(owner.selected)));
         }
-        if let Some((window, frame)) = self.window_of_strip(owner) {
+        if let Some((window, frame)) = window {
             if window.panels().all(|panel| self.permissions(panel).movable) {
                 self.move_window(ui, &response, &window, frame);
             }
@@ -501,6 +513,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         let label = self.label_of(panel);
         let visual_active = active && !owner.is_some_and(|owner| self.content.group_collapsed(owner.panels));
         let color = if visual_active { self.style.text } else { self.style.inactive_text };
+        let hovered = self.style.hovered_text.filter(|_| !visual_active).unwrap_or(color);
         let close_width = self.close_width(panel);
         let galley = self.tab_label(ui, panel, &label, color, (rect.width() - TAB_PADDING - close_width).max(0.0));
         let elided = galley.elided;
@@ -525,8 +538,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
                     );
                 }
                 let at = pos2(rect.left() + TAB_PADDING * 0.5, rect.center().y - galley.size().y * 0.5);
-                painter.galley(at, galley.clone(), color);
+                painter.galley(at, galley.clone(), if response.hovered() { hovered } else { color });
             });
+        let color = if response.hovered() { hovered } else { color };
         let response = if elided { response.on_hover_text(&label) } else { response };
         self.register_interaction(ui.ctx(), response.id);
         // Registered after the tab, so a press on × is the button's, not the tab's.

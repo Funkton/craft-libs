@@ -257,3 +257,48 @@ fn the_style_curve_times_the_outline_and_the_slide() {
     let left = |rect: Rect| (rect.bottom() - place.bottom()).abs() + (rect.right() - place.right()).abs();
     assert!(left(half) > left(eased) && left(eased) > 0.0, "the stock curve is ahead of an even one: {half:?} {eased:?}");
 }
+
+#[test]
+fn the_middle_of_its_own_body_takes_a_tab_home_under_an_open_place() {
+    // Panel 2 shares panel 1's group, and opens the upper half of it.
+    let layout = Layout { root: Some(Node::Tabs { panels: vec![1, 2], active: 0 }), floating: Vec::new() };
+    let mut d = DockDriver::new(layout.clone(), Seen::default())
+        .with_style(|style| (style.target_hold, style.target_delay, style.drag_ghost) = (HOLD, DELAY, true));
+    d.hold(tab(&d, 2), pos2(400.0, 60.0));
+    let above = settled(&mut d, pos2(400.0, 60.0));
+    assert_eq!(above.kind, DropKind::Space);
+    let at = pos2(400.0, 260.0);
+    assert!(above.place.contains(at));
+    assert_eq!(settled(&mut d, at).kind, DropKind::Home);
+    d.release(at);
+    assert_eq!(d.layout, layout);
+}
+
+#[test]
+fn an_open_place_that_does_not_hold_gives_way_at_the_next_zone() {
+    let make = |holds: bool| {
+        driver(HOLD, DELAY).with_style(move |style| {
+            (style.target_hold, style.target_delay, style.drag_ghost) = (HOLD, DELAY, true);
+            style.open_place_holds = holds;
+        })
+    };
+    // Every other place inside the open one gives what is there without a hold, but near the
+    // zone that opened it.
+    let (mut held, mut free) = (make(true), make(false));
+    held.hold(tab(&held, 3), ABOVE_CANVAS);
+    free.hold(tab(&free, 3), ABOVE_CANVAS);
+    let place = settled(&mut free, ABOVE_CANVAS).place;
+    assert_eq!(settled(&mut held, ABOVE_CANVAS).place, place);
+    // The left of the body, still inside the upper half that is open.
+    let at = pos2(40.0, place.bottom() - 20.0);
+    assert!(place.contains(at));
+    assert_eq!(settled(&mut held, at).place, place);
+    let next = settled(&mut free, at);
+    assert_ne!(next.place, place);
+    let mut direct = driver(0.0, 0.0);
+    direct.hold(tab(&direct, 3), at);
+    assert_eq!(shown(&mut direct, at).place, next.place);
+    // It is still steady: a short stray changes nothing.
+    free.move_to(ABOVE_CANVAS);
+    assert_eq!(shown(&mut free, at).place, next.place);
+}

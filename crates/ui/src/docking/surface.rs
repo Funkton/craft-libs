@@ -179,6 +179,10 @@ pub struct DockStyle {
     /// gives the moved panels, but for the middle of a body, which joins its group. With this or [`Self::target_delay`] above 0 a drag starts at home:
     /// its own place, left empty, where a release changes nothing.
     pub target_hold: f32,
+    /// The place a drop opens keeps it, as [`Self::target_hold`] says. Off: only the zone that
+    /// chose it does, so the drag goes over to another drop as soon as the pointer is past that
+    /// zone and in another, though still inside the place that is open. Default true.
+    pub open_place_holds: bool,
     /// Seconds the pointer is over another drop before a drag previews it (0). A release before
     /// any drop is previewed takes the one under the pointer.
     pub target_delay: f32,
@@ -189,6 +193,12 @@ pub struct DockStyle {
     /// Room above the tabs, inside their strip: a tab's background, label and × start this far
     /// below its top. The tab takes the pointer in the whole height of the strip. Default 0.
     pub tab_inset: f32,
+    /// Room between two tabs of a strip, where the strip shows. A line that
+    /// marks a tab's place stands in its middle. Default 0.
+    pub tab_gap: f32,
+    /// The name and × of a tab under the pointer that is not the shown one. Default `None`:
+    /// [`Self::inactive_text`].
+    pub hovered_text: Option<Color32>,
     /// The strip at the top of a floating window is its title bar: the drag bar there moves the
     /// whole window, which then joins the middle of a body as a tab does, and the window has no
     /// other bar, whatever [`Self::title_height`] says. A
@@ -196,6 +206,11 @@ pub struct DockStyle {
     /// is off; one of more groups always shows them.
     /// Default false.
     pub strip_moves_window: bool,
+    /// The drag bar beside a group's tabs, and the band along their top, drag the whole group.
+    /// Off: neither drags anything, and a tab is dragged by its whole height; a right click on
+    /// the bar still opens the group's menu. [`Self::strip_moves_window`]
+    /// goes first in a floating window. Default true.
+    pub strip_drags_group: bool,
     /// A double-click on a tab, on a strip's drag bar or on a floating window's title bar
     /// minimizes or expands it. Default true. A click on a tab always expands its group.
     pub double_click_minimizes: bool,
@@ -301,10 +316,14 @@ impl DockStyle {
             preview_animation_time: 0.0,
             preview_easing: ease_out,
             target_hold: 0.0,
+            open_place_holds: true,
             target_delay: 0.0,
             stock_tab_menu: true,
             tab_inset: 0.0,
+            tab_gap: 0.0,
+            hovered_text: None,
             strip_moves_window: false,
+            strip_drags_group: true,
             double_click_minimizes: true,
             auto_collapse_item: true,
             menu_style: None,
@@ -368,6 +387,7 @@ impl DockStyle {
             self.target_hold,
             self.target_delay,
             self.tab_inset,
+            self.tab_gap,
         ]
         .iter()
         .all(|v| v.is_finite() && (0.0..=4096.0).contains(v))

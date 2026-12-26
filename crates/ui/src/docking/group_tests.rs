@@ -842,3 +842,23 @@ fn frame_tabs_follow_the_wheel_and_close_on_a_middle_click() {
     assert_eq!(out.actions, vec![Action::Close { panel: 2 }]);
     assert_eq!(second(&d), tabs(&[3], 0));
 }
+
+#[test]
+/// With `strip_drags_group` off a group is dragged by its tabs alone: the bar beside them moves
+/// nothing, and the band along their top belongs to the tabs.
+fn a_strip_that_does_not_drag_its_group_leaves_its_tabs_to_be_dragged() {
+    let border = |d: &Driver| d.ctx.read_response(Id::unique(AREA).with(("drag-border", Some(&2_u32)))).is_some();
+    assert!(border(&Driver::new(frames())));
+    let mut d = Driver::new(frames());
+    d.tweak = |style| style.strip_drags_group = false;
+    d.wait();
+    assert!(!border(&d));
+    let bar = d.rect("drag-bar", 2).center();
+    let out = d.drag(bar, pos2(70.0, 300.0));
+    assert!(out.actions.is_empty() && out.group_drop.is_none(), "{out:?}");
+    assert_eq!(d.layout, frames());
+    // The top edge of a tab drags that tab.
+    let tab = d.tab(2);
+    d.drag(pos2(tab.center().x, tab.top() + 1.0), pos2(70.0, 300.0));
+    assert_ne!(d.layout, frames());
+}

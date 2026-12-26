@@ -455,3 +455,27 @@ fn a_column_menu_can_leave_out_auto_collapse() {
         assert_eq!(said.iter().any(|text| text == "Auto-Collapse Iconic Panels"), on, "{said:?}");
     }
 }
+
+#[test]
+fn tabs_can_stand_apart() {
+    let make = |gap: f32| driver(Host::default(), move |style| style.tab_gap = gap);
+    let (close, apart) = (make(0.0), make(8.0));
+    assert_eq!(tab(&close, 1).right(), tab(&close, 2).left());
+    let (first, second) = (tab(&apart, 1), tab(&apart, 2));
+    assert_eq!((first, second.width()), (tab(&close, 1), tab(&close, 2).width()));
+    assert_eq!(second.left(), first.right() + 8.0);
+    // A place between them is marked in its middle, and between touching ones at their edge.
+    for (d, x) in [(&apart, first.right() + 4.0), (&close, first.right())] {
+        let target = DropTarget {
+            anchor: 1,
+            rect: Rect::from_min_size(first.min, vec2(400.0, 300.0)),
+            tab_strip: Some(Rect::from_min_size(first.min, vec2(400.0, first.height()))),
+            tabs: vec![(1, tab(d, 1)), (2, tab(d, 2))],
+            allow_splits: true,
+            accepts_tabs: true,
+            right_to_left: false,
+        };
+        assert_eq!(tab_insertion_marker(&target, Some(&2)).map(|rect| rect.center().x), Some(x));
+        assert_eq!(tab_insertion_marker(&target, Some(&1)).map(|rect| rect.left()), Some(first.left()));
+    }
+}
