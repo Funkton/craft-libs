@@ -4,8 +4,9 @@ use egui::{Context, CursorIcon, Id, Rect, Sense, Ui, UiBuilder, Vec2, pos2, vec2
 
 use crate::layout::{ResizeHandle, ResizeHandleStyle, SplitAxis};
 
-use super::{Action, DockContent, DockOutput, DockStyle, DropTarget, Layout, Node, PanelLimits, Permissions, dock_model::Place};
+use super::{Action, ChromePart, DockContent, DockOutput, DockStyle, DropTarget, Layout, Node, PanelLimits, Permissions, dock_model::Place};
 
+mod aim;
 #[cfg(feature = "native-windows")]
 mod body_drag;
 #[cfg(feature = "native-windows")]
@@ -89,6 +90,7 @@ mod preview;
 mod room;
 mod sizes;
 
+pub(in crate::docking) use aim::Aiming;
 pub(in crate::docking) use room::Painted;
 
 pub(in crate::docking) use sizes::{DROP_MARGIN, Drawn, RowItem, Sizer, row_drag, row_range};
@@ -121,6 +123,8 @@ pub(super) struct Renderer<'a, P> {
     /// The release this frame's drag would make, and the panels it moves: the docked groups
     /// make room for it ([`Self::slide_units`]).
     pub(super) room: Option<(Action<P>, Vec<P>)>,
+    /// The place of a drag at home with nothing else in it, shown empty this frame.
+    pub(super) lifted: Option<Rect>,
     /// What a drag would float from each drawn panel, group and column, for commands.
     pub(super) float_space: crate::docking::FloatSpace<P>,
     /// Each panel's place in `layout`, and its entry in `float_space.contents`.
@@ -163,6 +167,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
     /// The height `panel`'s content last used: `Some(None)` when it filled its body.
     pub(super) fn content_height(&self, panel: &P) -> Option<Option<f32>> {
         self.contents.get(panel).and_then(|i| self.float_space.contents.get(*i)).map(|(_, height)| *height)
+    }
+
+    /// Offer `part` to the host ([`DockContent::paint_chrome`]): true when it painted it.
+    pub(super) fn chrome(&mut self, ui: &Ui, part: &ChromePart<'_, P>) -> bool {
+        self.content.paint_chrome(ui.painter(), part)
+    }
+
+    /// `popup` in [`DockStyle::menu_style`].
+    pub(super) fn menu<'m>(&self, popup: egui::Popup<'m>) -> egui::Popup<'m> {
+        match &self.style.menu_style {
+            Some(style) => popup.style(style.clone()),
+            None => popup,
+        }
     }
 
     pub(super) fn label_of(&self, panel: &P) -> String {
@@ -447,7 +464,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         if !crate::docking::targets::usable(rect) {
             return;
         }
-        ui.painter().rect_filled(rect, 0.0, self.style.background);
+        let floating = self.tree.is_some();
+        if !self.chrome(ui, &ChromePart::Body { rect, panel, floating }) {
+            ui.painter().rect_filled(rect, 0.0, self.style.background);
+        }
         let mut child =
             ui.new_child(UiBuilder::new().scope_id(self.id.with(("body", panel))).max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));

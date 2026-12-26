@@ -2,7 +2,9 @@ use std::{collections::HashMap, fmt::Debug, hash::Hash};
 
 use egui::{Color32, Context, FontId, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
-use super::{Action, DockError, DropTarget, Layout, Monitor, Permissions, render::Renderer, resize::AnchoredResize};
+use super::{
+    Action, ChromePart, DockError, DragGhost, DropPreview, DropTarget, Layout, Monitor, Permissions, render::Renderer, resize::AnchoredResize,
+};
 
 /// Horizontal room around a tab's label, both when measuring its natural width and when cutting it.
 pub(super) const TAB_PADDING: f32 = 24.0;
@@ -168,6 +170,46 @@ pub struct DockStyle {
     /// Seconds the landing outline of a drag takes to move into place: from the ghost when it
     /// first shows, then from where it was each time the target changes. 0 shows it in place.
     pub preview_animation_time: f32,
+    /// How [`Self::preview_animation_time`] is spent, for the landing outline and the groups that
+    /// make room: the share of the way covered after a share of the time, both from 0 to 1.
+    /// By default it starts fast and slows into place.
+    pub preview_easing: fn(f32) -> f32,
+    /// How far, in points, the pointer goes outside what keeps the drop a drag previews before the
+    /// drag gives it up (0). The zone that chose a drop keeps it, and so does the place the drop
+    /// gives the moved panels, but for the middle of a body, which joins its group. With this or [`Self::target_delay`] above 0 a drag starts at home:
+    /// its own place, left empty, where a release changes nothing.
+    pub target_hold: f32,
+    /// Seconds the pointer is over another drop before a drag previews it (0). A release before
+    /// any drop is previewed takes the one under the pointer.
+    pub target_delay: f32,
+    /// Add the stock items to a tab's menu, after those of [`DockContent::panel_menu`]. Off: the
+    /// menu holds the host's alone, and the menu of a group's drag bar is that of the tab it
+    /// shows. The menu of a column bar keeps its items.
+    pub stock_tab_menu: bool,
+    /// Room above the tabs, inside their strip: a tab's background, label and × start this far
+    /// below its top. The tab takes the pointer in the whole height of the strip. Default 0.
+    pub tab_inset: f32,
+    /// The strip at the top of a floating window is its title bar: the drag bar there moves the
+    /// whole window, which then joins the middle of a body as a tab does, and the window has no
+    /// other bar, whatever [`Self::title_height`] says. A
+    /// double-click on it minimizes a window of one group, unless [`Self::double_click_minimizes`]
+    /// is off; one of more groups always shows them.
+    /// Default false.
+    pub strip_moves_window: bool,
+    /// A double-click on a tab, on a strip's drag bar or on a floating window's title bar
+    /// minimizes or expands it. Default true. A click on a tab always expands its group.
+    pub double_click_minimizes: bool,
+    /// A column's menu has the Auto-Collapse item, for a host that acts on
+    /// [`DockEvent::ToggleAutoCollapse`]. Default true.
+    pub auto_collapse_item: bool,
+    /// The style of every menu the area opens and of their submenus, frame included. `None`
+    /// keeps egui's menu style.
+    pub menu_style: Option<egui::style::StyleModifier>,
+}
+
+/// The default [`DockStyle::preview_easing`].
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
 }
 
 impl Default for DockStyle {
@@ -257,6 +299,15 @@ impl DockStyle {
             tab_close_size: 12.0,
             drag_ghost: false,
             preview_animation_time: 0.0,
+            preview_easing: ease_out,
+            target_hold: 0.0,
+            target_delay: 0.0,
+            stock_tab_menu: true,
+            tab_inset: 0.0,
+            strip_moves_window: false,
+            double_click_minimizes: true,
+            auto_collapse_item: true,
+            menu_style: None,
         }
     }
 
@@ -314,6 +365,9 @@ impl DockStyle {
             self.iconic_width,
             self.iconic_max_width,
             self.iconic_label_width,
+            self.target_hold,
+            self.target_delay,
+            self.tab_inset,
         ]
         .iter()
         .all(|v| v.is_finite() && (0.0..=4096.0).contains(v))
@@ -788,6 +842,7 @@ pub fn cancel_drag<P: Clone + Send + Sync + 'static>(ctx: &Context, area_id: Id)
     let owned = ctx.data_mut(|d| {
         d.remove::<Drag<P>>(area_id.with("drag"));
         d.remove::<GroupDrag<P>>(area_id.with("group-drag"));
+        d.remove::<super::render::Aiming<P>>(area_id.with("aiming"));
         #[cfg(feature = "native-windows")]
         d.remove::<super::render::WindowDrag>(area_id.with("window-drag"));
         let ids = d.remove_temp::<Vec<Id>>(area_id.with("owned-interactions"));
@@ -1009,6 +1064,33 @@ pub trait DockContent<P> {
     fn tab_close(&self, _panel: &P) -> Option<TabClose> {
         None
     }
+    /// Width of the host's own room before a group's first tab, such as an application menu in
+    /// the row of its tabs. The strip gives at most what leaves the tabs their least width.
+    fn group_lead_width(&self, _panels: &[P], _active: &P, _floating: bool, _strip_width: f32) -> f32 {
+        0.0
+    }
+    /// Draw into the room of [`Self::group_lead_width`], `ui.max_rect()`. Its widgets take their
+    /// own input, as the header's do.
+    fn group_lead(&mut self, _ui: &mut Ui, _panels: &[P], _active: &P, _floating: bool) {}
+    /// Paint what follows the pointer of a drag, and return true. False paints the stock ghost.
+    fn paint_drag_ghost(&mut self, _painter: &egui::Painter, _ghost: &DragGhost<'_, P>) -> bool {
+        false
+    }
+    /// Paint one part of a drop's preview, and return true. False paints the stock one, if there
+    /// is one.
+    fn paint_drop_preview(&mut self, _painter: &egui::Painter, _preview: &DropPreview) -> bool {
+        false
+    }
+    /// Paint a part of a group's or a floating window's chrome, and return true. False paints the
+    /// stock one.
+    fn paint_chrome(&mut self, _painter: &egui::Painter, _part: &ChromePart<'_, P>) -> bool {
+        false
+    }
+    /// Draw what parts two groups of items in a menu, and return true. False draws egui's
+    /// separator.
+    fn menu_divider(&mut self, _ui: &mut Ui) -> bool {
+        false
+    }
 }
 
 /// The × on a panel's tab, see [`DockContent::tab_close`].
@@ -1124,6 +1206,24 @@ impl<P, C: DockContent<P> + ?Sized> DockContent<P> for Overrides<'_, P, C> {
     }
     fn tab_close(&self, panel: &P) -> Option<TabClose> {
         self.inner.tab_close(panel)
+    }
+    fn group_lead_width(&self, panels: &[P], active: &P, floating: bool, strip_width: f32) -> f32 {
+        self.inner.group_lead_width(panels, active, floating, strip_width)
+    }
+    fn group_lead(&mut self, ui: &mut Ui, panels: &[P], active: &P, floating: bool) {
+        self.inner.group_lead(ui, panels, active, floating);
+    }
+    fn paint_drag_ghost(&mut self, painter: &egui::Painter, ghost: &DragGhost<'_, P>) -> bool {
+        self.inner.paint_drag_ghost(painter, ghost)
+    }
+    fn paint_drop_preview(&mut self, painter: &egui::Painter, preview: &DropPreview) -> bool {
+        self.inner.paint_drop_preview(painter, preview)
+    }
+    fn paint_chrome(&mut self, painter: &egui::Painter, part: &ChromePart<'_, P>) -> bool {
+        self.inner.paint_chrome(painter, part)
+    }
+    fn menu_divider(&mut self, ui: &mut Ui) -> bool {
+        self.inner.menu_divider(ui)
     }
     fn label(&mut self, ui: &Ui, panel: &P, logical: &str, font: &FontId, color: Color32) -> egui::WidgetText {
         self.inner.label(ui, panel, logical, font, color)
@@ -1417,6 +1517,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             frame,
             iconic: super::render::Iconic::new(self.auto_collapse),
             room: None,
+            lifted: None,
             float_space: FloatSpace { contents, side_edge_zones: style.side_edge_zones, ..FloatSpace::new(rect) },
             places,
             contents: content_index,

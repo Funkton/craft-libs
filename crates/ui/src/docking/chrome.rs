@@ -120,6 +120,7 @@ pub struct FloatingFrame<'a> {
     resize_label: &'a str,
     opacity: f32,
     reserve_top_resize_band: bool,
+    bare: bool,
 }
 
 /// What a [`FloatingFrame`] did this frame.
@@ -149,6 +150,7 @@ impl<'a> FloatingFrame<'a> {
             resize_label: "Resize window",
             opacity: 1.0,
             reserve_top_resize_band: true,
+            bare: false,
         }
     }
 
@@ -168,6 +170,12 @@ impl<'a> FloatingFrame<'a> {
     /// Reserve a separate top resize gutter; disable when contents already supply a header.
     pub fn reserve_top_resize_band(mut self, reserve: bool) -> Self {
         self.reserve_top_resize_band = reserve;
+        self
+    }
+
+    /// Paint no background, outline or mark on the corner handle: the caller does.
+    pub fn bare(mut self, bare: bool) -> Self {
+        self.bare = bare;
         self
     }
 
@@ -215,14 +223,18 @@ impl<'a> FloatingFrame<'a> {
             // Drawn at `rect` itself, also in egui's first (sizing) pass of a new area.
             ui.set_min_size(rect.size());
             ui.allocate_rect(rect, Sense::hover());
-            ui.painter().rect_filled(rect, 0.0, style.background);
+            if !self.bare {
+                ui.painter().rect_filled(rect, 0.0, style.background);
+            }
             let contents = if self.resizable && self.reserve_top_resize_band {
                 Rect::from_min_max(pos2(rect.left(), (rect.top() + RESIZE_BAND).min(rect.bottom())), rect.max)
             } else {
                 rect
             };
             let inner = add_contents(ui, contents);
-            ui.painter().rect_stroke(rect, 0.0, style.stroke, StrokeKind::Outside);
+            if !self.bare {
+                ui.painter().rect_stroke(rect, 0.0, style.stroke, StrokeKind::Outside);
+            }
             let (resized, resize_started, handles) = if self.resizable { self.handles(ui, rect, bounds, style) } else { (None, None, Vec::new()) };
             FrameResponse { inner, rect, layer: Self::layer(self.id), resized, resize_started, handles }
         });
@@ -314,8 +326,8 @@ impl<'a> FloatingFrame<'a> {
             if canceled || !ui.input(|input| input.pointer.primary_down()) {
                 ui.ctx().data_mut(|data| data.remove::<AnchoredResize>(anchor_id));
             }
-            if name == "resize" && (response.hovered() || response.dragged() || response.has_focus()) {
-                ui.painter().line_segment([handle.left_bottom(), handle.right_top()], Stroke::new(2.0, style.accent));
+            if name == "resize" && !self.bare && corner_active(&response) {
+                paint_corner(ui.painter(), rect, style.accent);
             }
             responses.push(response);
         }
@@ -323,13 +335,36 @@ impl<'a> FloatingFrame<'a> {
     }
 }
 
+/// Whether the bottom right corner's handle is under the pointer, dragged or focused.
+pub(super) fn corner_active(response: &Response) -> bool {
+    response.hovered() || response.dragged() || response.has_focus()
+}
+
+/// The mark on the active corner handle of the frame at `rect`.
+pub(super) fn paint_corner(painter: &egui::Painter, rect: Rect, accent: Color32) {
+    let handle = Rect::from_min_max((rect.max - vec2(12.0, 12.0)).max(rect.min), rect.max);
+    painter.line_segment([handle.left_bottom(), handle.right_top()], Stroke::new(2.0, accent));
+}
+
+/// The × of a title bar `side` high, in the middle of its button at `rect`.
+pub(super) fn paint_close(painter: &egui::Painter, rect: Rect, side: f32, color: Color32) {
+    let (r, stroke) = (Rect::from_center_size(rect.center(), Vec2::splat((side * 0.5).max(4.0))), Stroke::new(1.2, color));
+    painter.line_segment([r.left_top(), r.right_bottom()], stroke);
+    painter.line_segment([r.right_top(), r.left_bottom()], stroke);
+}
+
 /// A drop preview: a 2 pt accent outline inside `rect`, filled with 15% accent when `filled`.
 /// Docking draws its drag ghosts with it, and with
 /// [`crate::docking::DockStyle::side_edge_zones`] the region a drop takes; the pane host draws
 /// every destination with it.
 pub fn drop_preview(painter: &egui::Painter, rect: Rect, accent: Color32, filled: bool) {
+    painter.add(preview_shape(rect, accent, filled));
+}
+
+/// [`drop_preview`] as a shape.
+pub(super) fn preview_shape(rect: Rect, accent: Color32, filled: bool) -> egui::Shape {
     let fill = if filled { accent.gamma_multiply(0.15) } else { Color32::TRANSPARENT };
-    painter.rect(rect, 0.0, fill, Stroke::new(2.0, accent), StrokeKind::Inside);
+    egui::epaint::RectShape::new(rect, 0.0, fill, Stroke::new(2.0, accent), StrokeKind::Inside).into()
 }
 
 /// Keep `rect` inside `bounds`, shrinking it when it is larger.
@@ -366,6 +401,7 @@ pub struct TitleBar<'a> {
     /// The ×'s hit area and glyph, where the caller places them.
     close_at: Option<(Rect, Rect)>,
     movable: bool,
+    bare: bool,
 }
 
 /// The parts of a [`TitleBar`] that were shown.
@@ -380,7 +416,7 @@ impl<'a> TitleBar<'a> {
     /// `id` is the bar's own; the buttons use `id.with("menu")` and `id.with("close")`.
     /// `move_label` names the bar for accessibility.
     pub fn new(id: Id, move_label: &'a str) -> Self {
-        Self { id, move_label, title: None, menu: None, close: None, close_at: None, movable: true }
+        Self { id, move_label, title: None, menu: None, close: None, close_at: None, movable: true, bare: false }
     }
 
     /// Text at the leading edge, cut with '…' to fit.
@@ -409,6 +445,12 @@ impl<'a> TitleBar<'a> {
         self
     }
 
+    /// Paint no background and no ×: the caller does.
+    pub fn bare(mut self, bare: bool) -> Self {
+        self.bare = bare;
+        self
+    }
+
     /// Whether the bar shows the grab cursor. It senses drags either way.
     pub fn movable(mut self, movable: bool) -> Self {
         self.movable = movable;
@@ -426,7 +468,9 @@ impl<'a> TitleBar<'a> {
     /// is used, with `"menu"` and `"close"` child ids for the buttons.
     pub fn show(self, ui: &mut Ui, rect: Rect, style: &ChromeStyle) -> TitleResponse {
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        painter.rect_filled(rect, 0.0, style.title_background);
+        if !self.bare {
+            painter.rect_filled(rect, 0.0, style.title_background);
+        }
         let side = rect.height();
         // Laid out left to right, then mirrored in a right-to-left layout.
         let mirror = |r: Rect| {
@@ -470,9 +514,14 @@ impl<'a> TitleBar<'a> {
         });
         let close = close_rect.zip(self.close).map(|(close_rect, label)| {
             let (response, stroke) = button(ui, close_rect, "close", label);
-            let r = self.close_at.map_or_else(|| Rect::from_center_size(close_rect.center(), Vec2::splat((side * 0.5).max(4.0))), |(_, glyph)| glyph);
-            painter.line_segment([r.left_top(), r.right_bottom()], stroke);
-            painter.line_segment([r.right_top(), r.left_bottom()], stroke);
+            match self.close_at {
+                _ if self.bare => {}
+                Some((_, r)) => {
+                    painter.line_segment([r.left_top(), r.right_bottom()], stroke);
+                    painter.line_segment([r.right_top(), r.left_bottom()], stroke);
+                }
+                None => paint_close(&painter, close_rect, side, stroke.color),
+            }
             response
         });
         TitleResponse { bar, menu, close }

@@ -26,10 +26,10 @@ struct Slide {
 }
 
 impl Slide {
-    fn at(&self, now: f64, duration: f32) -> Rect {
+    /// Where it is, `easing` as the landing outline has it.
+    fn at(&self, now: f64, duration: f32, easing: fn(f32) -> f32) -> Rect {
         let t = if duration > 0.0 { ((now - self.start) as f32 / duration).clamp(0.0, 1.0) } else { 1.0 };
-        // Ease out, as the landing outline does.
-        self.from.lerp_towards(&self.to, 1.0 - (1.0 - t).powi(3))
+        self.from.lerp_towards(&self.to, easing(t))
     }
 
     fn done(&self, now: f64, duration: f32) -> bool {
@@ -116,7 +116,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
     pub(in crate::docking) fn slide_units(&mut self, ctx: &Context, painted: Option<Painted>) {
         let key = self.id.with("room-slides");
         let room = self.room.take();
-        let duration = self.style.preview_animation_time;
+        if let Some((painted, place)) = painted.zip(self.lifted.take()) {
+            lift(ctx, painted, place);
+        }
+        let (duration, easing) = (self.style.preview_animation_time, self.style.preview_easing);
         let stored = ctx.data(|d| d.get_temp::<Slides<P>>(key));
         let (Some(painted), true) = (painted, duration.is_finite() && duration > 0.0) else {
             ctx.data_mut(|d| d.remove::<Slides<P>>(key));
@@ -161,10 +164,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             let previous = slides.units.iter().find(|(u, _)| u == unit).map(|(_, s)| *s);
             let slide = match previous {
                 Some(slide) if slide.to == to => slide,
-                Some(slide) => Slide { from: slide.at(now, duration), to, start: now },
+                Some(slide) => Slide { from: slide.at(now, duration, easing), to, start: now },
                 None => Slide { from: *rect, to, start: now },
             };
-            let at = slide.at(now, duration);
+            let at = slide.at(now, duration, easing);
             moving |= !slide.done(now, duration);
             shown.push((*rect, Some(at)));
             if at != *rect || !slide.done(now, duration) {
@@ -189,6 +192,20 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
 /// The first of `panels` that is not one of `members`.
 fn first<'a, P: PartialEq + Clone + 'a>(panels: impl IntoIterator<Item = &'a P>, members: &[P]) -> Option<P> {
     panels.into_iter().find(|p| !members.contains(p)).cloned()
+}
+
+/// Hides the shapes in `painted` that lie in `place`.
+fn lift(ctx: &Context, painted: Painted, place: Rect) {
+    ctx.graphics_mut(|graphics| {
+        let Some(list) = graphics.get_mut(painted.layer) else { return };
+        let place = place.expand(0.5);
+        let inside = |entry: &ClippedShape| place.contains_rect(entry.shape.visual_bounding_rect().intersect(entry.clip_rect));
+        let entries = list.all_entries().enumerate().take(painted.end).skip(painted.start);
+        let hidden: Vec<usize> = entries.filter(|(_, entry)| inside(entry)).map(|(index, _)| index).collect();
+        for index in hidden {
+            list.reset_shape(ShapeIdx(index));
+        }
+    });
 }
 
 /// Moves each shape in `painted` from the unit it was drawn in to where that unit is shown,

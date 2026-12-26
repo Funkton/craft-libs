@@ -2,10 +2,12 @@ use std::{collections::HashMap, fmt::Debug, hash::Hash};
 
 use egui::{Context, Key, Pos2, Rect, Ui, Vec2, pos2, vec2};
 
+use super::aim::Aim;
 use super::{DROP_MARGIN, Drawn, Renderer, clamp_float, dock::group_action};
-use crate::docking::chrome::drop_preview;
+use crate::docking::chrome::{drop_preview, preview_shape};
 use crate::docking::{
-    Action, Drag, DropProposal, DropRequest, DropTarget, GroupDrag, GroupGesture, Layout, Node, Placement, Target, Zone, cancel_drag,
+    Action, Drag, DragGhost, DropKind, DropPreview, DropProposal, DropRequest, DropTarget, GroupDrag, GroupGesture, Layout, Node, Placement, Target,
+    Zone, cancel_drag,
     dock_model::{Place, sized_split_depth},
     surface::TAB_PADDING,
     targets::{DockDrop, SIDE_EDGE_ZONE_DEPTH, resolve_drop_on},
@@ -27,6 +29,14 @@ fn tab_outline(painter: &egui::Painter, rect: Rect, accent: egui::Color32) {
     painter.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, accent), egui::StrokeKind::Inside);
 }
 
+/// How far inside a drop's place the stock look outlines it.
+fn stock_inset(kind: DropKind) -> f32 {
+    match kind {
+        DropKind::Space | DropKind::Join | DropKind::Home => 1.0,
+        _ => 0.0,
+    }
+}
+
 /// Height of a panel floated out of a dock column when the host gives no floating size.
 const DOCKED_FLOAT_HEIGHT: f32 = 320.0;
 
@@ -46,30 +56,6 @@ struct Landing {
     to: Rect,
     start: f64,
     pass: u64,
-}
-
-/// The ghost of a dragged tab: the tab's colors and label, outlined in the accent. Painted on
-/// the preview layer when dropped, so that it lies over every preview `finish_drag` drew.
-struct GhostOnTop {
-    ctx: Context,
-    id: egui::Id,
-    rect: Rect,
-    label: String,
-    font: egui::FontId,
-    fill: egui::Color32,
-    text: egui::Color32,
-    accent: egui::Color32,
-}
-
-impl Drop for GhostOnTop {
-    fn drop(&mut self) {
-        let painter = self.ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, self.id.with("drop-preview")));
-        painter.rect_filled(self.rect, 0.0, self.fill);
-        painter.rect_stroke(self.rect, 0.0, egui::Stroke::new(1.0, self.accent), egui::StrokeKind::Inside);
-        let galley = painter.layout_no_wrap(std::mem::take(&mut self.label), self.font.clone(), self.text);
-        let at = pos2(self.rect.left() + TAB_PADDING * 0.5, self.rect.center().y - galley.size().y * 0.5);
-        painter.with_clip_rect(self.rect.shrink(1.0)).galley(at, galley, self.text);
-    }
 }
 
 /// What finishing a drag reads of the pointer, in the coordinates of the window finishing it.
@@ -119,7 +105,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         }
         let input = DragInput::of(ctx);
         #[cfg(feature = "native-windows")]
-        let Some((drag, input)) = self.cross_group(ui, &drag, input) else { return };
+        let Some((drag, input)) = self.cross_group(ui, &drag, input) else {
+            self.aim_elsewhere(ctx);
+            return;
+        };
         let DragInput { escape, focused, down, released, pointer, .. } = input;
         let ghost = pointer.map(|pointer| self.group_ghost(&drag, pointer));
         if !escape
@@ -139,6 +128,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         // Touch-up also removes the pointer, but still completes a drop.
         let touch_ended = input.touch_ended;
         let float_only = input.command;
+        let aim = self.aim_group(ctx, &drag, &input);
         if escape || !focused || !down || !has_pointer {
             cancel_drag::<P>(ctx, self.id);
             if escape || !focused {
@@ -151,18 +141,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             // release outside the window floats.
             let gone = !has_pointer && !touch_ended;
             let floats_outside = !self.style.float_on_empty_drop && drag.gesture != GroupGesture::Window;
-            if !(released && !gone) && !(gone && floats_outside) {
+            let no_drop = if gone { !floats_outside } else { !released };
+            if no_drop {
                 return;
             }
             let Some(pointer) = pointer.filter(|p| !self.blockers.iter().any(|r| r.contains(*p))) else { return };
             let outside = gone || !ctx.content_rect().contains(pointer);
             match drag.gesture {
-                GroupGesture::Window => self.drop_window(&drag, pointer, float_only),
-                GroupGesture::Group | GroupGesture::Column => self.drop_group(&drag, pointer, float_only || outside),
+                GroupGesture::Window => self.drop_window(&drag, pointer, float_only, aim),
+                GroupGesture::Group | GroupGesture::Column => self.drop_group(&drag, pointer, float_only || outside, aim),
             }
         } else if let Some(pointer) = pointer.filter(|p| !self.blockers.iter().any(|r| r.contains(*p))) {
             self.output.group_drag = Some(drag.panel.clone());
-            if self.paint_group_drag(ui, &drag, pointer, float_only) {
+            if self.paint_group_drag(ui, &drag, pointer, float_only, aim) {
                 ctx.data_mut(|d| d.insert_temp(self.id.with(GROUP_HIGHLIGHTED), true));
             }
         }
@@ -222,6 +213,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         let (edges, joins) = (self.cross.bar, self.cross.docks);
         #[cfg(not(feature = "native-windows"))]
         let (edges, joins) = (false, false);
+        // So does one moved by its strip, which its panels are also dragged by.
+        let joins = joins || self.style.strip_moves_window;
         let split = match proposal.placement {
             Placement::Split(Zone::Center) => !joins,
             Placement::Split(_) | Placement::SplitSized { .. } => !edges,
@@ -405,8 +398,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
     /// group's size. Over its own docked position, or where the drop would change only sizes,
     /// nothing changes; a floating group released over itself or a window's title bar moves
     /// there.
-    fn drop_group(&mut self, drag: &GroupDrag<P>, pointer: Pos2, float_only: bool) {
-        let (action, empty) = self.group_release(drag, pointer, float_only);
+    fn drop_group(&mut self, drag: &GroupDrag<P>, pointer: Pos2, float_only: bool, aim: Aim) {
+        let (action, empty) = self.group_release(drag, pointer, float_only, aim);
         // No target: hosts that still apply their own policy for a whole-group release get it.
         if empty {
             self.output.group_drop = Some((drag.panel.clone(), pointer));
@@ -414,17 +407,18 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         self.output.actions.extend(action);
     }
 
-    /// What [`Self::drop_group`] does at `pointer`: the action it applies, and whether the
-    /// drop has no target.
-    fn group_release(&self, drag: &GroupDrag<P>, pointer: Pos2, float_only: bool) -> (Option<Action<P>>, bool) {
-        if pointer.distance(drag.origin) < 2.0 {
+    /// What [`Self::drop_group`] does at `pointer`, with its target found at `aim`: the action
+    /// it applies, and whether the drop has no target.
+    fn group_release(&self, drag: &GroupDrag<P>, pointer: Pos2, float_only: bool, aim: Aim) -> (Option<Action<P>>, bool) {
+        let over = aim.over(float_only);
+        if pointer.distance(drag.origin) < 2.0 || aim == Aim::Home {
             return (None, false);
         }
-        if !float_only && let Some((action, _)) = self.dock_group_proposal(drag, pointer) {
+        if let Some((action, _)) = over.and_then(|at| self.dock_group_proposal(drag, at)) {
             return (action, false);
         }
         let floating = matches!(self.place(&drag.panel), Some(Place::Floating { .. }));
-        let proposal = if float_only { None } else { self.group_proposal(drag, pointer) };
+        let proposal = over.and_then(|at| self.group_proposal(drag, at));
         if let Some(proposal) = proposal.as_ref().filter(|p| !p.noop) {
             let to = Target::At { anchor: proposal.anchor.clone(), placement: proposal.placement.clone() };
             return (Some(group_action(drag, to)), false);
@@ -445,59 +439,92 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
     /// The ghost at the pointer (a window moving live is its own ghost) under one destination
     /// preview. The ghost has a translucent fill, a 2 pt outline and the members' labels.
     /// Returns whether it highlighted a drop target.
-    pub(super) fn paint_group_drag(&mut self, ui: &Ui, drag: &GroupDrag<P>, pointer: Pos2, float_only: bool) -> bool {
+    pub(super) fn paint_group_drag(&mut self, ui: &Ui, drag: &GroupDrag<P>, pointer: Pos2, float_only: bool, aim: Aim) -> bool {
         let ctx = ui.ctx();
         let painter = self.preview_painter(ctx);
         // A window moving live is its own ghost: its outline starts in place.
         self.landing_from(ctx, Rect::NOTHING);
-        if drag.gesture != GroupGesture::Window {
-            let ghost = self.group_ghost(drag, pointer);
-            self.landing_from(ctx, ghost);
-            drop_preview(&painter, ghost, self.style.accent, true);
-            let strip = Rect::from_min_size(ghost.min, vec2(ghost.width(), self.style.tab_height.min(ghost.height())));
-            let labels = painter.with_clip_rect(strip.shrink(2.0));
-            let mut x = strip.left() + TAB_PADDING * 0.5;
-            for panel in &drag.members {
-                let width = strip.right() - TAB_PADDING * 0.5 - x;
-                if width <= 0.0 {
-                    break;
-                }
-                let label = self.label_of(panel);
-                let galley = self.tab_label(ui, panel, &label, self.style.text, width);
-                let advance = galley.size().x + TAB_PADDING;
-                labels.galley(pos2(x, strip.center().y - galley.size().y * 0.5), galley, self.style.text);
-                x += advance;
+        if drag.gesture == GroupGesture::Window {
+            return self.paint_group_drop(ctx, &painter, drag, pointer, float_only, aim);
+        }
+        let ghost = self.group_ghost(drag, pointer);
+        self.landing_from(ctx, ghost);
+        // The stock ghost lies under the preview, a host's over it.
+        let (frame, strip) = (painter.add(egui::Shape::Noop), painter.add(egui::Shape::Noop));
+        let highlighted = self.paint_group_drop(ctx, &painter, drag, pointer, float_only, aim);
+        if !self.content.paint_drag_ghost(&painter, &DragGhost { rect: ghost, panels: &drag.members, group: true }) {
+            self.stock_group_ghost(ui, &painter, drag, ghost, (frame, strip));
+        }
+        highlighted
+    }
+
+    /// The stock ghost of a group or column at `ghost`: its fill and outline, and its labels,
+    /// each in its reserved place of `painter`.
+    fn stock_group_ghost(
+        &mut self,
+        ui: &Ui,
+        painter: &egui::Painter,
+        drag: &GroupDrag<P>,
+        ghost: Rect,
+        (frame, labels_at): (egui::layers::ShapeIdx, egui::layers::ShapeIdx),
+    ) {
+        painter.set(frame, preview_shape(ghost, self.style.accent, true));
+        let strip = Rect::from_min_size(ghost.min, vec2(ghost.width(), self.style.tab_height.min(ghost.height())));
+        let labels = painter.with_clip_rect(strip.shrink(2.0));
+        let mut shapes = Vec::new();
+        let mut x = strip.left() + TAB_PADDING * 0.5;
+        for panel in &drag.members {
+            let width = strip.right() - TAB_PADDING * 0.5 - x;
+            if width <= 0.0 {
+                break;
             }
+            let label = self.label_of(panel);
+            let galley = self.tab_label(ui, panel, &label, self.style.text, width);
+            let advance = galley.size().x + TAB_PADDING;
+            shapes.push(egui::Shape::galley(pos2(x, strip.center().y - galley.size().y * 0.5), galley, self.style.text));
+            x += advance;
         }
-        // A window moving live is already where it goes.
-        if drag.gesture != GroupGesture::Window
-            && let (Some(action), _) = self.group_release(drag, pointer, float_only)
-        {
-            self.make_room(action, &drag.members);
-        }
-        if float_only || (drag.gesture == GroupGesture::Window && !self.title_bar_docks()) {
+        labels.set(labels_at, shapes);
+    }
+
+    /// The destination preview of [`Self::paint_group_drag`], and the room the drop needs.
+    fn paint_group_drop(&mut self, ctx: &Context, painter: &egui::Painter, drag: &GroupDrag<P>, pointer: Pos2, float_only: bool, aim: Aim) -> bool {
+        let window = drag.gesture == GroupGesture::Window;
+        if aim == Aim::Home {
+            let place = self.placed(self.layout, &drag.members).unwrap_or(drag.source);
+            self.lifted = Some(place);
+            self.paint_home(ctx, painter, place);
             return false;
         }
-        if let Some((action, drop)) = self.dock_group_proposal(drag, pointer) {
+        // A window moving live is already where it goes.
+        if !window && let (Some(action), floats) = self.group_release(drag, pointer, float_only, aim) {
+            self.make_room(action, &drag.members);
+            if floats {
+                let to = self.group_ghost(drag, pointer);
+                self.paint_part(ctx, painter, DropKind::Float, to, |_, _| {});
+            }
+        }
+        let Some(at) = aim.over(float_only || (window && !self.title_bar_docks())) else { return false };
+        if let Some((action, drop)) = self.dock_group_proposal(drag, at) {
             let highlighted = action.is_some();
             if let Some(action) = action {
-                self.paint_dock_preview(ctx, &painter, action, &drag.members, &drop);
-                if drag.gesture != GroupGesture::Window {
+                self.paint_dock_preview(ctx, painter, action, &drag.members, &drop);
+                if !window {
                     self.paint_float_hint(ctx, pointer);
                 }
             }
             return highlighted;
         }
-        let proposal = self.group_proposal(drag, pointer).filter(|p| !p.noop);
-        let zones = self.paint_group_zones(&painter, drag, pointer, proposal.as_ref());
+        let proposal = self.group_proposal(drag, at).filter(|p| !p.noop);
+        let zones = self.paint_group_zones(painter, drag, at, proposal.as_ref());
         if let Some(proposal) = proposal {
             if zones {
-                self.paint_marker(&painter, &proposal);
+                self.paint_marker(painter, &proposal);
             } else {
                 let split = matches!(proposal.placement, Placement::Split(zone) | Placement::SplitSized { zone, .. } | Placement::Edge(zone) if zone != Zone::Center);
-                self.paint_preview(ctx, &painter, &proposal, split, &drag.members, |to| group_action(drag, to));
+                self.paint_preview(ctx, painter, &proposal, split, &drag.members, |to| group_action(drag, to));
             }
-            if drag.gesture != GroupGesture::Window {
+            if !window {
                 self.paint_float_hint(ctx, pointer);
             }
             return true;
@@ -505,12 +532,42 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         false
     }
 
+    /// One part of a drop's preview, on its way to `place`: the host's, else `stock`, whose
+    /// rects stand [`stock_inset`] inside.
+    fn paint_part(&mut self, ctx: &Context, painter: &egui::Painter, kind: DropKind, place: Rect, stock: impl FnOnce(&Self, Rect)) {
+        let inset = stock_inset(kind);
+        let rect = if kind == DropKind::Tab { place } else { self.landing(ctx, place.shrink(inset)) };
+        if !self.content.paint_drop_preview(painter, &DropPreview { rect: rect.expand(inset), place, kind }) {
+            stock(self, rect);
+        }
+    }
+
+    /// The preview of a drag at home, whose group is at `place`.
+    fn paint_home(&mut self, ctx: &Context, painter: &egui::Painter, place: Rect) {
+        if crate::docking::targets::usable(place) {
+            self.paint_part(ctx, painter, DropKind::Home, place, |r, rect| tab_outline(painter, rect, r.style.accent));
+        }
+    }
+
     pub(in crate::docking) fn finish_drag(&mut self, ctx: &Context) {
+        let mut ghost = None;
+        self.finish_tab_drag(ctx, &mut ghost);
+        // Over every preview.
+        if let Some((panel, rect)) = ghost {
+            self.paint_tab_ghost(ctx, &panel, rect);
+        }
+    }
+
+    /// The preview and the release of a tab drag; `ghost` is left as what to paint over them.
+    fn finish_tab_drag(&mut self, ctx: &Context, ghost: &mut Option<(P, Rect)>) {
         let Some(drag) = ctx.data(|d| d.get_temp::<Drag<P>>(self.id.with("drag"))) else { return };
         let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
         let input = DragInput { escape, ..DragInput::of(ctx) };
         #[cfg(feature = "native-windows")]
-        let Some((drag, input)) = self.cross_tab(ctx, &drag, input) else { return };
+        let Some((drag, input)) = self.cross_tab(ctx, &drag, input) else {
+            self.aim_elsewhere(ctx);
+            return;
+        };
         let DragInput { pointer, down, released, focused, gone, escape, .. } = input;
         // Leaving the window is the drop: on X11 and Windows the release outside never reaches
         // egui, so the drag would otherwise stay on the pointer. `interact_pos` still holds the
@@ -535,9 +592,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         }
         let float_only = input.command || drag.undock;
         let outside = gone || !ctx.content_rect().contains(pointer);
-        let ghost = (!released && self.style.drag_ghost).then(|| self.tab_ghost(&drag, pointer));
-        self.landing_from(ctx, ghost.unwrap_or(drag.tab));
-        let _ghost = ghost.map(|rect| self.ghost_on_top(ctx, &drag.panel, rect));
+        let ghost_rect = (!released && self.style.drag_ghost).then(|| self.tab_ghost(&drag, pointer));
+        self.landing_from(ctx, ghost_rect.unwrap_or(drag.tab));
+        *ghost = ghost_rect.map(|rect| (drag.panel.clone(), rect));
         let empty_drop =
             self.style.float_on_empty_drop && (!drag.source.contains(pointer) || self.layout.floating.iter().any(|g| g.contains(&drag.panel)));
         let floatable = self.permissions(&drag.panel).floatable && (float_only || outside || empty_drop);
@@ -548,7 +605,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             }
             return;
         }
-        let dock = if float_only || outside { None } else { self.dock_tab_proposal(&drag.panel, pointer) };
+        let aim = self.aim_tab(ctx, &drag, pointer, released, float_only || outside);
+        if aim == Aim::Home {
+            if released {
+                cancel_drag::<P>(ctx, self.id);
+            } else {
+                let place = self.placed(self.layout, std::slice::from_ref(&drag.panel)).unwrap_or(drag.source);
+                self.lifted = self.alone(&drag.panel).then_some(place);
+                self.paint_home(ctx, &self.preview_painter(ctx), place);
+            }
+            return;
+        }
+        let over = aim.over(float_only);
+        let dock = over.filter(|_| !outside).and_then(|at| self.dock_tab_proposal(&drag.panel, at));
         if let Some((action, drop)) = dock {
             if released {
                 cancel_drag::<P>(ctx, self.id);
@@ -564,7 +633,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             }
             return;
         }
-        let proposal = if float_only { None } else { self.tab_proposal(&drag.panel, pointer) };
+        let proposal = over.and_then(|at| self.tab_proposal(&drag.panel, at));
         if released {
             cancel_drag::<P>(ctx, self.id);
             if pointer.distance(drag.origin) < 2.0 || proposal.as_ref().is_some_and(|proposal| proposal.noop && !outside) {
@@ -600,11 +669,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             self.make_room(action, std::slice::from_ref(&drag.panel));
         }
         let painter = self.preview_painter(ctx);
-        if !float_only {
-            self.paint_tab_proposal(ctx, &painter, &drag, proposal.as_ref(), pointer);
+        if let Some(at) = over {
+            self.paint_tab_proposal(ctx, &painter, &drag, proposal.as_ref(), at, pointer);
         }
         if let (None, Some(rect)) = (&proposal, floating_rect) {
-            drop_preview(&painter, self.landing(ctx, rect), self.style.accent, false);
+            self.paint_part(ctx, &painter, DropKind::Float, rect, |r, rect| drop_preview(&painter, rect, r.style.accent, false));
         }
     }
 
@@ -620,19 +689,18 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         }
     }
 
-    /// The ghost of the dragged tab at `rect`, painted when the returned guard drops: over the
-    /// preview the rest of the frame draws.
-    fn ghost_on_top(&self, ctx: &Context, panel: &P, rect: Rect) -> GhostOnTop {
-        GhostOnTop {
-            ctx: ctx.clone(),
-            id: self.id,
-            rect,
-            label: self.label_of(panel),
-            font: self.style.font.clone(),
-            fill: self.style.active_background,
-            text: self.style.text,
-            accent: self.style.accent,
+    /// The ghost of the dragged tab at `rect`: the host's, else the tab's colors and label,
+    /// outlined in the accent.
+    fn paint_tab_ghost(&mut self, ctx: &Context, panel: &P, rect: Rect) {
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, self.id.with("drop-preview")));
+        if self.content.paint_drag_ghost(&painter, &DragGhost { rect, panels: std::slice::from_ref(panel), group: false }) {
+            return;
         }
+        painter.rect_filled(rect, 0.0, self.style.active_background);
+        painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, self.style.accent), egui::StrokeKind::Inside);
+        let galley = painter.layout_no_wrap(self.label_of(panel), self.style.font.clone(), self.style.text);
+        let at = pos2(rect.left() + TAB_PADDING * 0.5, rect.center().y - galley.size().y * 0.5);
+        painter.with_clip_rect(rect.shrink(1.0)).galley(at, galley, self.style.text);
     }
 
     /// Where this frame's landing outline starts from when it first shows: the ghost.
@@ -652,8 +720,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         let (now, pass) = (ctx.input(|i| i.time), ctx.cumulative_pass_nr());
         let shown = |landing: &Landing| {
             let t = ((now - landing.start) as f32 / duration).clamp(0.0, 1.0);
-            // Ease out: quick to start, settling into place.
-            landing.from.lerp_towards(&landing.to, 1.0 - (1.0 - t).powi(3))
+            landing.from.lerp_towards(&landing.to, (self.style.preview_easing)(t))
         };
         // An outline drawn this pass or the last continues; any other starts at the ghost.
         let landing = match ctx.data(|d| d.get_temp::<Landing>(key)).filter(|l| l.pass + 1 >= pass) {
@@ -682,16 +749,17 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
 
     /// The preview of a tab drag's group target (with
     /// [`crate::docking::DockStyle::side_edge_zones`], the zones of the group under the pointer),
-    /// and the undock hint.
+    /// and the undock hint. `at` is where the target was found, `pointer` where the hint goes.
     pub(super) fn paint_tab_proposal(
-        &self,
+        &mut self,
         ctx: &Context,
         painter: &egui::Painter,
         drag: &Drag<P>,
         proposal: Option<&DropProposal<P>>,
+        at: Pos2,
         pointer: Pos2,
     ) {
-        let zones = self.paint_tab_zones(painter, &drag.panel, pointer, proposal);
+        let zones = self.paint_tab_zones(painter, &drag.panel, at, proposal);
         let Some(proposal) = proposal else { return };
         // Reordering inside the source strip shows only the insertion line.
         let same_group = proposal.insertion.is_some()
@@ -713,7 +781,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
     /// [`crate::docking::DockStyle::side_edge_zones`], the region the drop takes, filled for a
     /// tab drag (`filled`) or a split.
     fn paint_preview(
-        &self,
+        &mut self,
         ctx: &Context,
         painter: &egui::Painter,
         proposal: &DropProposal<P>,
@@ -722,20 +790,17 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         action: impl Fn(Target<P>) -> Action<P>,
     ) {
         if crate::docking::targets::usable(proposal.preview) {
-            let landing = |rect| self.landing(ctx, rect);
             let beside = matches!(proposal.placement, Placement::Split(zone) | Placement::SplitSized { zone, .. } if zone != Zone::Center);
+            let edge = matches!(proposal.placement, Placement::Edge(_));
             if self.style.side_edge_zones {
-                drop_preview(painter, landing(proposal.preview.shrink(1.0)), self.style.accent, filled);
-            } else if matches!(proposal.placement, Placement::Edge(_)) {
-                self.paint_drop_line(ctx, landing(proposal.preview), true);
-            } else if beside {
+                let kind = if beside || edge { DropKind::Space } else { DropKind::Join };
+                self.paint_part(ctx, painter, kind, proposal.preview, |r, rect| drop_preview(painter, rect, r.style.accent, filled));
+            } else if beside || edge {
                 let to = Target::At { anchor: proposal.anchor.clone(), placement: proposal.placement.clone() };
-                match self.result_rect(action(to), members) {
-                    Some(rect) => tab_outline(painter, landing(rect.shrink(1.0)), self.style.accent),
-                    None => self.paint_drop_line(ctx, landing(proposal.preview), false),
-                }
+                let place = (beside || self.steady()).then(|| self.result_rect(action(to), members)).flatten();
+                self.paint_place(ctx, painter, place, proposal.preview, edge);
             } else {
-                tab_outline(painter, landing(proposal.preview.shrink(1.0)), self.style.accent);
+                self.paint_part(ctx, painter, DropKind::Join, proposal.preview, |r, rect| tab_outline(painter, rect, r.style.accent));
             }
         }
         self.paint_marker(painter, proposal);
@@ -744,12 +809,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
     /// The preview of a dock drop that `action` makes of `members`: the rect they then take
     /// ([`Self::result_rect`]). A drop on the window edge ([`DockDrop::outer`]) or into an
     /// iconic column, and any dock drop with [`crate::docking::DockStyle::side_edge_zones`],
-    /// shows the drop's line.
-    fn paint_dock_preview(&self, ctx: &Context, painter: &egui::Painter, action: Action<P>, members: &[P], drop: &DockDrop<P>) {
-        let rect = (!self.style.side_edge_zones && !drop.outer).then_some(action).and_then(|action| self.result_rect(action, members));
-        match rect {
-            Some(rect) => tab_outline(painter, self.landing(ctx, rect.shrink(1.0)), self.style.accent),
-            None => self.paint_drop_line(ctx, self.landing(ctx, drop.line), drop.outer),
+    /// shows the drop's line; a drag that keeps its target ([`Self::steady`]) shows the rect it
+    /// is kept in on the window edge too.
+    fn paint_dock_preview(&mut self, ctx: &Context, painter: &egui::Painter, action: Action<P>, members: &[P], drop: &DockDrop<P>) {
+        let shows = !self.style.side_edge_zones && (!drop.outer || self.steady());
+        let place = shows.then_some(action).and_then(|action| self.result_rect(action, members));
+        self.paint_place(ctx, painter, place, drop.line, drop.outer);
+    }
+
+    /// The outline of the `place` a drop gives, or `line` for one that shows none.
+    fn paint_place(&mut self, ctx: &Context, painter: &egui::Painter, place: Option<Rect>, line: Rect, outer: bool) {
+        match place {
+            Some(place) => self.paint_part(ctx, painter, DropKind::Space, place, |r, rect| tab_outline(painter, rect, r.style.accent)),
+            None => self.paint_part(ctx, painter, DropKind::Line, line, |r, rect| r.paint_drop_line(ctx, rect, outer)),
         }
     }
 
@@ -762,10 +834,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
     pub(super) fn result_rect(&self, action: Action<P>, members: &[P]) -> Option<Rect> {
         let mut candidate = self.layout.clone();
         candidate.apply_with_permissions(action, |p| self.permissions(p)).ok()?;
+        self.placed(&candidate, members)
+    }
+
+    /// [`Self::result_rect`] in `layout` as it is.
+    fn placed(&self, layout: &Layout<P>, members: &[P]) -> Option<Rect> {
         let moved = |panels: &[P]| panels.iter().any(|p| members.contains(p));
         let sizer = self.sizer();
         let mut rects = Vec::new();
-        for (root, area) in self.drawn_trees(&candidate, members) {
+        for (root, area) in self.drawn_trees(layout, members) {
             let mut drawn = Vec::new();
             sizer.groups(root, area, &mut drawn);
             for Drawn { node, rect, .. } in drawn {
@@ -810,8 +887,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
     }
 
     /// The insertion marker of a drop on a tab strip.
-    fn paint_marker(&self, painter: &egui::Painter, proposal: &DropProposal<P>) {
-        if let Some(marker) = proposal.insertion {
+    fn paint_marker(&mut self, painter: &egui::Painter, proposal: &DropProposal<P>) {
+        if let Some(marker) = proposal.insertion
+            && !self.content.paint_drop_preview(painter, &DropPreview { rect: marker, place: marker, kind: DropKind::Tab })
+        {
             painter.rect_filled(marker, 0.0, self.style.accent);
         }
     }
@@ -903,7 +982,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
     /// height fits the content the panel last drew, up to that height (else 320). Content that
     /// filled its body floats at that height.
     pub(super) fn float_size(&self, panel: &P, source: Vec2) -> Vec2 {
-        let chrome = self.style.title_height + self.style.tab_height;
+        let chrome = self.title_height() + self.style.tab_height;
         if let Some(size) = self.content.floating_size(panel).filter(|s| s.is_finite() && s.x > 0.0 && s.y > 0.0) {
             return vec2(size.x, self.fitted_height(panel, chrome, size.y).unwrap_or(size.y));
         }
@@ -957,7 +1036,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         let valid = |s: &Vec2| s.is_finite() && s.x > 0.0 && s.y > 0.0;
         let host = members.iter().filter_map(|panel| self.content.floating_size(panel).filter(valid)).map(|s| s.y).reduce(f32::max);
         let docked = matches!(place, Place::Dock { .. });
-        let chrome = self.style.title_height + self.style.tab_height;
+        let chrome = self.title_height() + self.style.tab_height;
         let max = host.or(docked.then_some(DOCKED_FLOAT_HEIGHT));
         let fitted = max.and_then(|max| self.group_active(members, place).and_then(|active| self.fitted_height(active, chrome, max)));
         vec2(source.x, fitted.or(host).unwrap_or(if docked { source.y.min(DOCKED_FLOAT_HEIGHT) } else { source.y }))

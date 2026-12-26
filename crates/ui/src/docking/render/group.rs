@@ -3,7 +3,9 @@ use std::{fmt::Debug, hash::Hash, sync::Arc};
 use egui::{Color32, Galley, Id, Key, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 
 use super::{Renderer, clamp_float, stripless};
-use crate::docking::{Action, DockContent, DropTarget, GroupDrag, GroupGesture, Placement, TabClose, Target, begin_drag, surface::TAB_PADDING};
+use crate::docking::{
+    Action, ChromePart, DockContent, DropTarget, GroupDrag, GroupGesture, Placement, TabClose, Target, begin_drag, surface::TAB_PADDING,
+};
 use crate::tabs;
 
 /// Where a group is drawn. It decides the drop targets the group offers and its gestures.
@@ -75,8 +77,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         }
         let movable = panels.iter().all(|p| self.permissions(p).movable);
         let strip = Rect::from_min_max(rect.min, pos2(rect.right(), (rect.top() + self.style.tab_height).min(rect.bottom())));
-        ui.painter().rect_filled(strip, 0.0, self.style.tab_background);
         let floating = matches!(kind, GroupKind::Floating { .. });
+        if !self.chrome(ui, &ChromePart::TabStrip { rect: strip, active: selected, floating }) {
+            ui.painter().rect_filled(strip, 0.0, self.style.tab_background);
+        }
         // Laid out left to right, then mirrored in a right-to-left layout: tabs from the right
         // edge, the header (the host's ≡) at the left.
         let mirror = |r: Rect| {
@@ -94,7 +98,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         }
         // The drag bar keeps its reserved width: tabs shrink, then overflow, before it narrows.
         let bar_width = self.style.drag_bar_width.clamp(0.0, (strip.width() - header_width).max(0.0));
-        let tabs_width = (strip.width() - header_width - bar_width).max(0.0);
+        let room = (strip.width() - header_width - bar_width).max(0.0);
+        let requested = self.content.group_lead_width(panels, selected, floating, strip.width());
+        let least = self.style.min_tab_width + if panels.len() > 1 { OVERFLOW_WIDTH } else { 0.0 };
+        let lead_width = if requested.is_finite() { requested.clamp(0.0, (room - least).max(0.0)) } else { 0.0 };
+        if lead_width > 0.0 {
+            let lead = mirror(Rect::from_min_size(strip.min, vec2(lead_width, strip.height())));
+            self.host_area(ui, "lead", lead, selected, |content, ui| content.group_lead(ui, panels, selected, floating));
+        }
+        let first_tab = pos2(strip.left() + lead_width, strip.top());
+        let tabs_width = (room - lead_width).max(0.0);
         let widths: Vec<f32> = panels
             .iter()
             .map(|p| {
@@ -114,7 +127,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         // narrower than its name cuts it with "…" and names it in a tooltip.
         let (fit, extra_width) = fit_with_extra(&widths, active, tabs_width, wanted, self.style.min_tab_width);
         let owner = TabGroup { panels, selected, minimized, kind, rect };
-        let mut x = strip.left();
+        let mut x = first_tab.x;
         let mut shown = Vec::new();
         for (index, width) in &fit.shown {
             let Some(panel) = panels.get(*index) else { continue };
@@ -129,7 +142,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             self.register_interaction(ui.ctx(), response.id);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &self.style.panels_label));
             ui.painter().with_clip_rect(overflow).text(overflow.center(), egui::Align2::CENTER_CENTER, "…", self.style.font.clone(), self.style.text);
-            egui::Popup::menu(&response).show(|ui| {
+            self.menu(egui::Popup::menu(&response)).show(|ui| {
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     for index in &fit.overflow {
                         if let Some(panel) = panels.get(*index)
@@ -154,10 +167,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             mirror(Rect::from_min_max(pos2(x.min(strip.right() - header_width), strip.top()), pos2(strip.right() - header_width, strip.bottom())));
         let named = self.group_handle(ui, "drag-bar", bar, &owner, movable, true);
         // Registered last, so the band wins over the tabs below it.
-        let border = mirror(Rect::from_min_max(strip.min, pos2(strip.right() - header_width, (strip.top() + BORDER_BAND).min(strip.bottom()))));
+        let border = mirror(Rect::from_min_max(first_tab, pos2(strip.right() - header_width, (strip.top() + BORDER_BAND).min(strip.bottom()))));
         self.group_handle(ui, "drag-border", border, &owner, movable, !named);
         if self.style.wheel_selects_tabs {
-            let tabs_area = mirror(Rect::from_min_max(strip.min, pos2(strip.right() - header_width, strip.bottom())));
+            let tabs_area = mirror(Rect::from_min_max(first_tab, pos2(strip.right() - header_width, strip.bottom())));
             self.wheel_tabs(ui, tabs_area, extra, panels, active);
         }
         // Logical order, hidden tabs included without a hit area, for no-op detection.
@@ -175,7 +188,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         if !minimized {
             self.contents(ui, selected, Rect::from_min_max(pos2(rect.left(), strip.bottom()), rect.max));
         }
-        ui.painter().rect_stroke(rect, 0.0, self.style.border, StrokeKind::Inside);
+        if !self.chrome(ui, &ChromePart::GroupBorder { rect, active: selected, floating }) {
+            ui.painter().rect_stroke(rect, 0.0, self.style.border, StrokeKind::Inside);
+        }
         false
     }
 
@@ -259,13 +274,17 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         if accessible {
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), self.move_group_name(owner.selected)));
         }
-        if movable && response.drag_started() {
+        if let Some((window, frame)) = self.window_of_strip(owner) {
+            if window.panels().all(|panel| self.permissions(panel).movable) {
+                self.move_window(ui, &response, &window, frame);
+            }
+        } else if movable && response.drag_started() {
             self.start_group_drag(ui, owner.panels, self.drag_source(owner));
         }
         if !bar {
             return true;
         }
-        if self.minimizes(owner) && response.double_clicked() {
+        if self.style.double_click_minimizes && self.minimizes(owner) && response.double_clicked() {
             self.output.actions.push(Action::SetMinimized { panel: owner.selected.clone(), minimized: !owner.minimized });
         }
         let modality = self.id.with("keyboard-chrome-focus");
@@ -299,7 +318,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         } else {
             None
         };
-        egui::Popup::menu(&response).open_memory(command).show(|ui| self.group_menu(ui, owner, owner.selected));
+        self.menu(egui::Popup::menu(&response).open_memory(command)).show(|ui| {
+            if self.style.stock_tab_menu {
+                self.group_menu(ui, owner, owner.selected);
+            } else {
+                self.content.panel_menu(ui, owner.selected);
+            }
+        });
         true
     }
 
@@ -480,17 +505,25 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         let galley = self.tab_label(ui, panel, &label, color, (rect.width() - TAB_PADDING - close_width).max(0.0));
         let elided = galley.elided;
         let tab_id = self.id.with(("tab", panel));
+        let strip = Rect::from_min_max(group.min, pos2(group.right(), rect.bottom()));
+        // Where it is drawn; it takes the pointer in all of `rect`.
+        let stands = rect.with_min_y((rect.top() + self.style.tab_inset).min(rect.bottom()));
+        let floating = owner.is_some_and(|owner| matches!(owner.kind, GroupKind::Floating { .. }));
         let pointer_focus = self.pointer_focus(ui, tab_id);
         let response = tabs::Tab::new(tab_id, &label, visual_active)
             .sense(if policy.movable { Sense::click_and_drag() } else { Sense::click() })
             .focus_stroke(if pointer_focus { Stroke::NONE } else { Stroke::new(1.0, self.style.accent) })
             .show_at(ui, rect, |ui, response| {
+                let rect = stands;
                 let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-                painter.rect_filled(
-                    rect,
-                    0.0,
-                    if visual_active || response.hovered() { self.style.active_background } else { self.style.tab_background },
-                );
+                let part = ChromePart::Tab { rect, strip, panel, active: visual_active, hovered: response.hovered(), floating };
+                if !self.content.paint_chrome(ui.painter(), &part) {
+                    painter.rect_filled(
+                        rect,
+                        0.0,
+                        if visual_active || response.hovered() { self.style.active_background } else { self.style.tab_background },
+                    );
+                }
                 let at = pos2(rect.left() + TAB_PADDING * 0.5, rect.center().y - galley.size().y * 0.5);
                 painter.galley(at, galley.clone(), color);
             });
@@ -498,7 +531,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         self.register_interaction(ui.ctx(), response.id);
         // Registered after the tab, so a press on × is the button's, not the tab's.
         let close = self.tab_close(panel);
-        if close_width > 0.0 && self.close_button(ui, panel, rect, color, close == TabClose::Closes) {
+        if close_width > 0.0 && self.close_button(ui, panel, stands, color, close == TabClose::Closes) {
             self.output.actions.push(Action::Close { panel: panel.clone() });
         }
         if response.is_pointer_button_down_on() || response.clicked_by(egui::PointerButton::Primary) {
@@ -519,6 +552,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             }
         }
         if let Some(minimized) = minimized
+            && self.style.double_click_minimizes
             && response.double_clicked()
         {
             let (now, window) = (ui.input(|i| i.time), ui.ctx().options(|o| o.input_options.max_double_click_delay));
@@ -534,8 +568,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             crate::docking::surface::set_drag_tab::<P>(ui.ctx(), self.id, rect);
             self.latch_undock(ui.ctx(), owner.map(|owner| owner.kind));
         }
-        response.context_menu(|ui| {
+        self.menu(egui::Popup::context_menu(&response)).show(|ui| {
             self.content.panel_menu(ui, panel);
+            if !self.style.stock_tab_menu {
+                return;
+            }
             if policy.movable && policy.floatable {
                 let logical = self.style.float_label.clone();
                 let text = self.content.action_label(ui, &logical, &self.style.font, self.style.text);
@@ -578,7 +615,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
                 }
             }
             if let Some(owner) = owner {
-                ui.separator();
+                if !self.content.menu_divider(ui) {
+                    ui.separator();
+                }
                 self.group_menu(ui, owner, panel);
             }
         });

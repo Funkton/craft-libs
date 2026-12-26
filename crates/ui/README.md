@@ -34,6 +34,22 @@ only. `FloatingFrame::resize_axes` defaults to both axes and preserves an enable
 axis at corners when the other is disabled. A host with its own title bar can
 disable the separate top gutter through `reserve_top_resize_band(false)`.
 
+`paint_chrome` paints a tab strip, a tab, a body, a group's border or a part of an
+in-window floating window in the host's look; `paint_drag_ghost` and
+`paint_drop_preview` do the same for a drag. Each returns whether it painted, and
+the stock look follows when it did not. Input stays with the library.
+`group_lead_width`/`group_lead` give the host room before a group's first tab, and
+`DockStyle::tab_inset` starts the tabs below the top of their strip.
+`strip_moves_window` makes the strip of an in-window floating window its title bar.
+`double_click_minimizes` and `auto_collapse_item` turn off that gesture and that item
+of a column's menu.
+
+`DockStyle::target_hold` and `target_delay` keep a drag's drop while the pointer
+stays near it, over a still copy of the layout; the middle of a body always joins
+its group. `stock_tab_menu` leaves the
+library's items out of a tab's menu, and `menu_style` with `menu_divider` styles
+every menu the area opens. All are off by default.
+
 Compatibility and target-size audit: before these hooks, resizable frames already
 reserved a 4 pt top band. That remains the default; `false` is the new host opt-out.
 The unchanged stock edge hit bands are 4 pt thick; corners are at most 12 pt.

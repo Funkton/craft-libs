@@ -14,6 +14,7 @@ mod dock_model;
 mod hits;
 mod labels;
 mod model;
+mod paint;
 #[cfg(feature = "native-windows")]
 mod placement;
 mod render;
@@ -29,6 +30,7 @@ pub use command::{DockCommand, DockOperation, UiDock, ZoneName};
 pub use dock_model::{Column, ColumnLocation, Group, GroupLocation, PanelState, Side, Target};
 pub use hits::{Divider, Hit, ResizeEdge};
 pub use model::{Action, DockError, Floating, Layout, Location, MAX_DEPTH, MAX_PANELS, Monitor, Node, Permissions, Placement, StackEntry, Zone};
+pub use paint::{ChromePart, DragGhost, DropKind, DropPreview};
 pub use render::{close_flyout, flyout, open_flyout};
 pub use surface::{
     DockArea, DockContent, DockEvent, DockHeights, DockOutput, DockStyle, DropFeedback, DropRequest, FloatSpace, HidePanels, PanelLimits, TabClose,
@@ -59,6 +61,8 @@ mod handle_names_tests;
 #[cfg(test)]
 mod host_hooks_tests;
 #[cfg(test)]
+mod host_look_tests;
+#[cfg(test)]
 mod iconic_tests;
 #[cfg(all(test, feature = "native-windows"))]
 mod ime_tests;
@@ -68,5 +72,7 @@ mod model_tests;
 mod native_tests;
 #[cfg(test)]
 mod split_tests;
+#[cfg(test)]
+mod steady_drop_tests;
 #[cfg(test)]
 mod tests;

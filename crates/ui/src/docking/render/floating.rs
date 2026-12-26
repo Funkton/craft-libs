@@ -2,9 +2,10 @@ use std::{fmt::Debug, hash::Hash};
 
 use egui::{Context, Id, Key, Pos2, Rect, Ui, pos2, vec2};
 
+use super::aim::Aim;
 use super::{GroupKind, Renderer, clamp_float, node_limits};
-use crate::docking::chrome::{ChromeStyle, FloatingFrame, RESIZE_BAND, TitleBar};
-use crate::docking::{Action, DropProposal, Floating, GroupDrag, GroupGesture, Node, PanelLimits, Placement, Target};
+use crate::docking::chrome::{ChromeStyle, FloatingFrame, RESIZE_BAND, TitleBar, corner_active, paint_close, paint_corner};
+use crate::docking::{Action, ChromePart, DropProposal, Floating, GroupDrag, GroupGesture, Node, PanelLimits, Placement, Target};
 
 pub(in crate::docking) use crate::docking::chrome::RESIZE_HANDLES;
 
@@ -39,7 +40,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
     pub(super) fn window_limits(&self, window: &Floating<P>) -> PanelLimits {
         let chrome = self.window_chrome(window);
         let tree = node_limits(&window.root, self.style, &*self.content);
-        let body = match window.minimized {
+        let body = match self.folded(window) {
             true => (self.minimized_body(window), self.minimized_body(window)),
             false => (tree.min.y, tree.max.y),
         };
@@ -52,10 +53,22 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         if matches!(window.root, Node::Tabs { .. }) { self.style.tab_height } else { 0.0 }
     }
 
-    /// The title bar and, for a movable (resizable) window, the resize band above it.
+    /// Whether `window` shows as minimized. One of several groups with no title bar would be
+    /// nothing at all, so it does not.
+    fn folded(&self, window: &Floating<P>) -> bool {
+        window.minimized && (!self.style.strip_moves_window || matches!(window.root, Node::Tabs { .. }))
+    }
+
+    /// The height of a floating window's title bar, if it has one.
+    pub(super) fn title_height(&self) -> f32 {
+        if self.style.strip_moves_window { 0.0 } else { self.style.title_height }
+    }
+
+    /// The title bar and, for a movable (resizable) window, the resize band above it. Without a
+    /// title bar the band lies over the top of the strip.
     fn window_chrome(&self, window: &Floating<P>) -> f32 {
-        let band = if self.style.title_height > 0.0 && window.panels().all(|panel| self.permissions(panel).movable) { RESIZE_BAND } else { 0.0 };
-        band + self.style.title_height
+        let band = if self.title_height() > 0.0 && window.panels().all(|panel| self.permissions(panel).movable) { RESIZE_BAND } else { 0.0 };
+        band + self.title_height()
     }
 
     /// Where a floating window draws its tree, as [`Self::floating_window`] places it.
@@ -84,12 +97,27 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         let response = FloatingFrame::new(id, rect)
             .bounds(screen)
             .limits(limits)
-            .reserve_top_resize_band(self.style.title_height > 0.0)
+            .reserve_top_resize_band(self.style.strip_moves_window || self.title_height() > 0.0)
             .resizable(movable)
             .resize_axes([!self.content.owns_floating_width(first), true])
             .resize_label(&resize_label)
             .opacity(opacity)
-            .show(ctx, &style, |ui, contents| self.window_contents(ui, window, contents, rect, &style));
+            .bare(true)
+            .show(ctx, &style, |ui, contents| {
+                if !self.chrome(ui, &ChromePart::WindowBackground { rect, panel: first }) {
+                    ui.painter().rect_filled(rect, 0.0, style.background);
+                }
+                self.window_contents(ui, window, contents, rect, &style);
+                ui.painter().clone()
+            });
+        let painter = response.inner;
+        let corner = response.handles.iter().find(|h| h.id == id.with("resize")).is_some_and(corner_active);
+        if !self.content.paint_chrome(&painter, &ChromePart::WindowOutline { rect, panel: first, resizable: movable, corner }) {
+            painter.rect_stroke(rect, 0.0, style.stroke, egui::StrokeKind::Outside);
+            if corner {
+                paint_corner(&painter, rect, style.accent);
+            }
+        }
         for handle in &response.handles {
             self.register_interaction(ctx, handle.id);
         }
@@ -124,6 +152,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
     /// The title bar, then the window's tree below it, in `contents`. Moves carry the whole
     /// `frame`, resize band included.
     fn window_contents(&mut self, ui: &mut Ui, window: &Floating<P>, contents: Rect, frame: Rect, style: &ChromeStyle) {
+        if self.style.strip_moves_window {
+            return self.floating_body(ui, window, frame, frame);
+        }
         let title = Rect::from_min_max(contents.min, pos2(contents.right(), (contents.top() + self.style.title_height).min(contents.bottom())));
         self.title_bar(ui, window, title, frame, style);
         let body = Rect::from_min_max(pos2(contents.left(), title.bottom()), contents.max);
@@ -134,19 +165,22 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
     /// and intersections. A minimized window shows the tab strip of its only group, or nothing.
     pub(super) fn floating_body(&mut self, ui: &mut Ui, window: &Floating<P>, body: Rect, frame: Rect) {
         let Some(key) = window.panels().next().cloned() else { return };
-        let body = if window.minimized {
+        let folded = self.folded(window);
+        let body = if folded {
             body
         } else {
-            let mut chrome = ui.new_child(egui::UiBuilder::new()
-                .id_salt(self.id.with(("window-chrome", window.id)))
-                .max_rect(body)
-                .layout(egui::Layout::top_down(egui::Align::Min)));
+            let mut chrome = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(self.id.with(("window-chrome", window.id)))
+                    .max_rect(body)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
             chrome.set_clip_rect(body.intersect(ui.clip_rect()));
             self.content.window_chrome(&mut chrome, &window.panels().cloned().collect::<Vec<_>>());
             let top = chrome.cursor().top().clamp(body.top(), body.bottom());
             Rect::from_min_max(pos2(body.left(), top), body.max)
         };
-        match (&window.root, window.minimized) {
+        match (&window.root, folded) {
             (Node::Tabs { panels, active }, true) => {
                 self.group(ui, panels, *active, true, body, GroupKind::Floating { window: frame });
             }
@@ -167,14 +201,50 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         let movable = window.panels().all(|p| self.permissions(p).movable);
         let closable = self.style.close_button && window.panels().all(|p| self.permissions(p).closable);
         let (move_label, close_label) = (self.style.move_window_label.clone(), self.style.close_window_label.clone());
-        let mut bar = TitleBar::new(self.id.with(("move-group", Some(first))), &move_label).movable(movable);
+        if !self.chrome(ui, &ChromePart::WindowTitle { rect: title, window: rect, panel: first }) {
+            ui.painter().with_clip_rect(title.intersect(ui.clip_rect())).rect_filled(title, 0.0, style.title_background);
+        }
+        let mut bar = TitleBar::new(self.id.with(("move-group", Some(first))), &move_label).movable(movable).bare(true);
         if closable {
             bar = bar.close(&close_label);
         }
         let response = bar.show(ui, title, style);
         self.register_interaction(ui.ctx(), response.bar.id);
-        if movable && response.bar.drag_started() {
-            let origin = ui.input(|i| i.pointer.press_origin()).or_else(|| ui.ctx().pointer_interact_pos()).unwrap_or(title.center());
+        if movable {
+            self.move_window(ui, &response.bar, window, rect);
+        }
+        if self.style.double_click_minimizes && response.bar.double_clicked() {
+            self.output.actions.push(Action::SetMinimized { panel: first.clone(), minimized: !window.minimized });
+        }
+        if let Some(close) = response.close {
+            self.register_interaction(ui.ctx(), close.id);
+            let part = ChromePart::WindowClose { rect: close.rect, panel: first, hovered: close.hovered(), held: close.is_pointer_button_down_on() };
+            if !self.chrome(ui, &part) {
+                let color = if close.hovered() || close.has_focus() { style.text } else { style.weak_text };
+                paint_close(&ui.painter().with_clip_rect(title.intersect(ui.clip_rect())), close.rect, title.height(), color);
+            }
+            if close.clicked() {
+                self.output.actions.push(Action::CloseWindow { panel: first.clone() });
+            }
+        }
+    }
+
+    /// The floating window whose top edge is that of `owner`'s strip, which then moves it: with
+    /// [`crate::docking::DockStyle::strip_moves_window`].
+    pub(super) fn window_of_strip(&self, owner: &super::group::TabGroup<'_, P>) -> Option<(Floating<P>, Rect)> {
+        let GroupKind::Floating { window: frame } = owner.kind else { return None };
+        if !self.style.strip_moves_window || (owner.rect.top() - frame.top()).abs() > 0.5 {
+            return None;
+        }
+        let window = self.layout.floating.iter().find(|window| window.contains(owner.selected))?;
+        Some((window.clone(), frame))
+    }
+
+    /// Move a whole floating window, drawn in `rect`, live with a drag of `handle`.
+    pub(super) fn move_window(&mut self, ui: &Ui, handle: &egui::Response, window: &Floating<P>, rect: Rect) {
+        let Some(first) = window.panels().next() else { return };
+        if handle.drag_started() {
+            let origin = ui.input(|i| i.pointer.press_origin()).or_else(|| ui.ctx().pointer_interact_pos()).unwrap_or(handle.rect.center());
             let drag = GroupDrag {
                 panel: first.clone(),
                 original: [rect.left(), rect.top(), rect.width(), rect.height()],
@@ -185,8 +255,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             };
             ui.ctx().data_mut(|d| d.insert_temp(self.id.with("group-drag"), drag));
         }
-        if movable
-            && response.bar.dragged()
+        if handle.dragged()
             && let Some(drag) = ui.ctx().data(|d| d.get_temp::<GroupDrag<P>>(self.id.with("group-drag")))
             && drag.gesture == GroupGesture::Window
             && let Some(pointer) = ui.ctx().pointer_interact_pos()
@@ -196,15 +265,6 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             // From the press origin, so fractional pointer steps do not accumulate rounding.
             let moved = clamp_float(drag.source.translate(pointer - drag.origin), self.float_bounds);
             self.output.actions.push(Action::MoveFloating { panel: first.clone(), rect: [moved.left(), moved.top(), moved.width(), moved.height()] });
-        }
-        if response.bar.double_clicked() {
-            self.output.actions.push(Action::SetMinimized { panel: first.clone(), minimized: !window.minimized });
-        }
-        if let Some(close) = response.close {
-            self.register_interaction(ui.ctx(), close.id);
-            if close.clicked() {
-                self.output.actions.push(Action::CloseWindow { panel: first.clone() });
-            }
         }
     }
 
@@ -271,13 +331,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
     /// Release of a title bar drag. The window already sits where it was dragged; a dock or
     /// group target docks or merges every group in it, else hosts get the release in
     /// `group_drop`.
-    pub(super) fn drop_window(&mut self, drag: &GroupDrag<P>, pointer: Pos2, float_only: bool) {
-        let float_only = float_only || !self.title_bar_docks();
-        if !float_only && let Some((action, _)) = self.dock_group_proposal(drag, pointer) {
+    pub(super) fn drop_window(&mut self, drag: &GroupDrag<P>, pointer: Pos2, float_only: bool, aim: Aim) {
+        let over = aim.over(float_only || !self.title_bar_docks());
+        if let Some((action, _)) = over.and_then(|at| self.dock_group_proposal(drag, at)) {
             self.output.actions.extend(action);
             return;
         }
-        let proposal = if float_only { None } else { self.group_proposal(drag, pointer) };
+        let proposal = over.and_then(|at| self.group_proposal(drag, at));
         match proposal.filter(|p| !p.noop) {
             Some(proposal) => {
                 let to = Target::At { anchor: proposal.anchor, placement: proposal.placement };

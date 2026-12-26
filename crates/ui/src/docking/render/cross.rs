@@ -12,6 +12,7 @@ use std::{fmt::Debug, hash::Hash};
 
 use egui::{Context, Key, Pos2, Rect, Ui, Vec2, vec2};
 
+use super::aim::Aim;
 use super::floating::WindowHit;
 use super::native::{BAR_HEIGHT, WindowDrag};
 use super::preview::DragInput;
@@ -332,7 +333,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         let Some(drag) = pointer.window.and_then(|w| self.window_group_drag(w)) else { return };
         if let Some(Dest::Main(local)) = self.destination(&pointer, None) {
             (self.cross.bar, self.cross.docks) = (true, pointer.docks);
-            self.cross.highlighted |= self.paint_group_drag(ui, &drag, local, pointer.command);
+            self.cross.highlighted |= self.paint_group_drag(ui, &drag, local, pointer.command, Aim::At(local));
             (self.cross.bar, self.cross.docks) = (false, false);
         }
     }
@@ -344,7 +345,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         match self.destination(pointer, None) {
             Some(Dest::Main(local)) => {
                 (self.cross.bar, self.cross.docks) = (true, pointer.docks);
-                self.drop_window(&drag, local, false);
+                self.drop_window(&drag, local, false, Aim::At(local));
                 (self.cross.bar, self.cross.docks) = (false, false);
             }
             Some(Dest::Window(target, local)) => {
@@ -388,7 +389,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         if let Some(window) = pointer.window {
             if let Some(drag) = self.window_group_drag(window) {
                 self.cross.docks = pointer.docks;
-                self.cross.highlighted |= self.paint_group_drag(ui, &drag, local, pointer.command);
+                self.cross.highlighted |= self.paint_group_drag(ui, &drag, local, pointer.command, Aim::At(local));
                 self.cross.docks = false;
             }
             return;
@@ -400,11 +401,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             let drag = Drag { origin: drag.origin + shift, source: drag.source.translate(shift), ..drag };
             let proposal = self.tab_proposal(&drag.panel, local);
             let painter = self.preview_painter(ctx);
-            self.paint_tab_proposal(ctx, &painter, &drag, proposal.as_ref(), local);
+            self.paint_tab_proposal(ctx, &painter, &drag, proposal.as_ref(), local, local);
         } else if let Some(drag) = ctx.data(|d| d.get_temp::<GroupDrag<P>>(self.id.with("group-drag"))).filter(|d| d.gesture != GroupGesture::Window)
         {
             let drag = GroupDrag { origin: drag.origin + shift, source: drag.source.translate(shift), ..drag };
-            self.paint_group_drag(ui, &drag, local, pointer.command);
+            self.paint_group_drag(ui, &drag, local, pointer.command, Aim::At(local));
         }
     }
 

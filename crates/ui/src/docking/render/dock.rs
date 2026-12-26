@@ -660,11 +660,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         } else {
             None
         };
-        egui::Popup::menu(&response).open_memory(command).show(|ui| {
+        self.menu(egui::Popup::menu(&response).open_memory(command)).show(|ui| {
             if self.menu_action(ui, &label) {
                 self.output.actions.push(Action::SetIconic { panel: first.clone(), iconic: !column.iconic });
             }
-            if self.auto_collapse_item(ui) {
+            if self.style.auto_collapse_item && self.auto_collapse_item(ui) {
                 self.output.events.push(DockEvent::ToggleAutoCollapse);
             }
         });
