@@ -128,7 +128,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         // Touch-up also removes the pointer, but still completes a drop.
         let touch_ended = input.touch_ended;
         let float_only = input.command;
-        let past = pointer.and_then(|pointer| self.past_side(pointer));
+        let past = pointer.and_then(|pointer| {
+            let none = self.dock_group_proposal(&drag, pointer).is_none() && self.group_proposal(&drag, pointer).is_none();
+            self.side_reached(ctx, (&drag.panel, drag.origin), self.group_float_at(&drag, pointer), pointer, none)
+        });
         let aim = self.aim_group(ctx, &drag, &DragInput { pointer: past.or(pointer), ..input });
         if escape || !focused || !down || !has_pointer {
             cancel_drag::<P>(ctx, self.id);
@@ -592,7 +595,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             return;
         }
         let float_only = input.command || drag.undock;
-        let past = self.past_side(pointer);
+        let none = self.dock_tab_proposal(&drag.panel, pointer).is_none() && self.tab_proposal(&drag.panel, pointer).is_none();
+        let past = self.side_reached(ctx, (&drag.panel, drag.origin), self.tab_float_at(&drag, pointer), pointer, none);
         let outside = past.is_none() && (gone || !ctx.content_rect().contains(pointer));
         let ghost_rect = (!released && self.style.drag_ghost).then(|| self.tab_ghost(&drag, pointer));
         self.landing_from(ctx, ghost_rect.unwrap_or(drag.tab));
@@ -1059,15 +1063,25 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
     /// Where a group or column drag floats with the pointer at `pointer`, keeping the grab
     /// offset, inside the window (Z2).
     fn group_ghost(&self, drag: &GroupDrag<P>, pointer: Pos2) -> Rect {
+        clamp_float(self.group_float_at(drag, pointer), self.float_bounds)
+    }
+
+    /// [`Self::group_ghost`], not held inside the window.
+    fn group_float_at(&self, drag: &GroupDrag<P>, pointer: Pos2) -> Rect {
         let size = if drag.gesture == GroupGesture::Window { drag.source.size() } else { self.group_float_size(&drag.members, drag.source.size()) };
         let grab = (drag.origin - drag.source.min).clamp(Vec2::ZERO, size);
-        clamp_float(Rect::from_min_size(pointer - grab, size), self.float_bounds)
+        Rect::from_min_size(pointer - grab, size)
     }
 
     fn tab_float_rect(&self, drag: &Drag<P>, pointer: Pos2) -> Rect {
+        clamp_float(self.tab_float_at(drag, pointer), self.float_bounds)
+    }
+
+    /// [`Self::tab_float_rect`], not held inside the window.
+    fn tab_float_at(&self, drag: &Drag<P>, pointer: Pos2) -> Rect {
         let size = self.float_size(&drag.panel, drag.source.size());
         let grab = drag.grab.min(vec2(size.x, self.style.tab_height));
-        clamp_float(Rect::from_min_size(pointer - grab, size), self.float_bounds)
+        Rect::from_min_size(pointer - grab, size)
     }
 
     /// Offer the gesture to [`crate::docking::DockContent::resolve_drag`]. True when the host

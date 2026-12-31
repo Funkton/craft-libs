@@ -95,7 +95,8 @@ pub struct DockStyle {
     pub new_dock_zones: bool,
     /// [D] A panel dragged past the docked area's left or right edge, at its height, is at that
     /// edge: over what stands beside the area, and outside the window, where it otherwise
-    /// floats. Default false.
+    /// floats. So is one over no target whose place to float reaches that edge, once it has been
+    /// clear of it in the same drag. Default false.
     pub sides_reach_out: bool,
     /// [D] Height of the bar above each dock column. It drags the column and holds its »/« button.
     pub column_bar_height: f32,
@@ -901,6 +902,7 @@ pub fn cancel_drag<P: Clone + Send + Sync + 'static>(ctx: &Context, area_id: Id)
         d.remove::<Drag<P>>(area_id.with("drag"));
         d.remove::<GroupDrag<P>>(area_id.with("group-drag"));
         d.remove::<super::render::Aiming<P>>(area_id.with("aiming"));
+        d.remove::<super::render::SidesClear<P>>(area_id.with("sides-clear"));
         #[cfg(feature = "native-windows")]
         d.remove::<super::render::WindowDrag>(area_id.with("window-drag"));
         let ids = d.remove_temp::<Vec<Id>>(area_id.with("owned-interactions"));

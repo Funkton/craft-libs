@@ -699,17 +699,6 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             || self.frame.windows.iter().any(|window| window.window.contains(pointer) && !moving.is_some_and(|p| window.members.contains(p)))
     }
 
-    /// The point at the docked area's left or right edge that a drag past it is taken to be at
-    /// ([`DockStyle::sides_reach_out`]).
-    pub(super) fn past_side(&self, pointer: Pos2) -> Option<Pos2> {
-        let area = self.workspace;
-        if !self.style.sides_reach_out || !usable(area) || !area.y_range().contains(pointer.y) || area.x_range().contains(pointer.x) {
-            return None;
-        }
-        let inside = area.x_range().shrink(1.0);
-        Some(pos2(pointer.x.clamp(inside.min, inside.max), pointer.y))
-    }
-
     /// Dock targets, with the new-dock bands along the docked area's left and right edges that
     /// have no dock yet.
     fn dock_candidates(&self) -> Vec<DockDrop<P>> {

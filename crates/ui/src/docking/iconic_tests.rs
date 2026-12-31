@@ -26,14 +26,19 @@ type Check<'a> = (&'a str, &'a dyn Fn(&Hit<u32>) -> bool);
 
 /// A left dock with one column of `groups`, iconic when `iconic`, beside canvas 0.
 fn docked(groups: &[&[u32]], iconic: bool) -> Layout<u32> {
+    docked_at(Side::Start, groups, iconic)
+}
+
+fn docked_at(side: Side, groups: &[&[u32]], iconic: bool) -> Layout<u32> {
     let mut column = Column::new(groups.iter().map(|g| Group::new(g.to_vec(), 0)).collect(), 240.0);
     column.iconic = iconic;
-    let dock = Node::Dock { side: Side::Start, columns: vec![column] };
+    let dock = Node::Dock { side, columns: vec![column] };
     let canvas = Node::Tabs { panels: vec![0], active: 0 };
-    Layout {
-        root: Some(Node::Split { axis: SplitAxis::Horizontal, size: SplitSize::FixedFirst(240.0), first: Box::new(dock), second: Box::new(canvas) }),
-        floating: Vec::new(),
-    }
+    let (size, first, second) = match side {
+        Side::Start => (SplitSize::FixedFirst(240.0), dock, canvas),
+        Side::End => (SplitSize::FixedSecond(240.0), canvas, dock),
+    };
+    Layout { root: Some(Node::Split { axis: SplitAxis::Horizontal, size, first: Box::new(first), second: Box::new(second) }), floating: Vec::new() }
 }
 
 fn first_column(layout: &Layout<u32>) -> Column<u32> {
@@ -683,5 +688,46 @@ fn a_drag_past_the_areas_side_is_at_that_side() {
             d.drag(from, to);
             assert_eq!(right(&d.layout), docks, "{reaches} {to} {iconic}: {:?}", d.layout);
         }
+    }
+}
+
+#[test]
+fn a_panel_whose_place_to_float_reaches_the_areas_side_is_at_that_side() {
+    let area = Rect::from_min_max(pos2(100.0, 50.0), pos2(700.0, 550.0));
+    let docks = |layout: &Layout<u32>| [Side::Start, Side::End].map(|side| layout.dock_path(side).is_some());
+    let driver = |layout, reaches: bool| DockDriver::new(layout, Content).with_area(area).with_style(move |style| style.sides_reach_out = reaches);
+    for iconic in [true, false] {
+        for (reaches, x, docked) in [(true, 540.0, true), (true, 380.0, false), (false, 540.0, false)] {
+            let mut d = driver(docked_at(Side::Start, &[&[1], &[3]], iconic), reaches);
+            let from = hit(&d, if iconic { Hit::Icon(1) } else { Hit::Tab(1) }).center();
+            d.drag(from, pos2(x, 300.0));
+            assert_eq!(docks(&d.layout), [true, docked], "{iconic} {reaches} {x}: {:?}", d.layout);
+            assert_eq!(d.layout.floating.is_empty(), docked);
+        }
+    }
+
+    // Taken from a side it is not at that side until it has been clear of it.
+    for back in [false, true] {
+        let mut d = driver(docked_at(Side::End, &[&[1]], true), true);
+        let from = hit(&d, Hit::Icon(1)).center();
+        d.press(from);
+        d.move_to(from - vec2(10.0, 0.0));
+        if back {
+            d.move_to(pos2(300.0, 300.0));
+        }
+        d.move_to(pos2(600.0, 300.0));
+        d.release(pos2(600.0, 300.0));
+        assert_eq!(docks(&d.layout), [false, back], "{back}: {:?}", d.layout);
+    }
+
+    // A floating window's panels, by their tab.
+    let mut layout = docked_at(Side::Start, &[&[3]], false);
+    layout.apply(Action::Open { panel: 1, anchor: None }).unwrap();
+    layout.apply(Action::MovePanel { panel: 1, to: Target::Float { rect: Some([350.0, 200.0, 200.0, 200.0]) } }).unwrap();
+    for (by, docked) in [(100.0, false), (180.0, true)] {
+        let mut d = driver(layout.clone(), true);
+        let from = hit(&d, Hit::Tab(1)).center();
+        d.drag(from, from + vec2(by, 20.0));
+        assert_eq!(docks(&d.layout), [true, docked], "{by}: {:?}", d.layout);
     }
 }

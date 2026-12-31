@@ -52,7 +52,7 @@ opens it at once, `flyout_full_height` makes it as high as the area, `flyout_tab
 leaves its tabs out, `flyout_slide_time` slides it out of its column and back, and
 `flyout_rect` says where it is. With `iconic_max_width` at `iconic_width` such a column has
 one width and no edge to drag. `sides_reach_out` takes a panel dragged past the area's left or
-right edge to be at that edge, outside the window too. `column_bar_toggles` makes the whole bar above a column its »/«
+right edge to be at that edge, outside the window too, and one whose place to float reaches it. `column_bar_toggles` makes the whole bar above a column its »/«
 button, which `ChromePart::ColumnBar` lets the host paint.
 `DockStyle::target_hold` and `target_delay` keep a drag's drop while the pointer
 stays near it, over a still copy of the layout; the middle of a body always joins

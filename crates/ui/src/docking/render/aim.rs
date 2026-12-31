@@ -13,7 +13,7 @@
 
 use std::{fmt::Debug, hash::Hash};
 
-use egui::{Context, Pos2, Rect, vec2};
+use egui::{Context, Pos2, Rect, pos2, vec2};
 
 use super::{Renderer, dock::group_action, preview::DragInput};
 use crate::docking::{Action, Drag, GroupDrag, GroupGesture, Layout, Node, Permissions, Placement, Target, Zone, dock_model::Place, targets::usable};
@@ -55,6 +55,15 @@ pub(in crate::docking) struct Aiming<P> {
     shown: (Landing<P>, Pos2),
     /// Another the pointer is over, the point that chose it, and since when.
     waiting: Option<(Landing<P>, Pos2, f64)>,
+}
+
+/// Which of the area's left and right edges what a drag carries has been clear of, kept under
+/// the area's id ([`Renderer::side_reached`]).
+#[derive(Clone, Debug)]
+pub(in crate::docking) struct SidesClear<P> {
+    /// The drag: its first panel and where it was pressed.
+    drag: (P, Pos2),
+    sides: [bool; 2],
 }
 
 /// Where a drag is taken to be this frame.
@@ -203,6 +212,36 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             }
         });
         aim
+    }
+
+    /// The point at the docked area's left or right edge that a drag is taken to be at
+    /// ([`DockStyle::sides_reach_out`]): its pointer is past that edge, or, over no target, what
+    /// it carries is. `rect` is where it would float, not held inside the area; `drag` is its
+    /// first panel and where it was pressed.
+    pub(super) fn side_reached(&self, ctx: &Context, drag: (&P, Pos2), rect: Rect, pointer: Pos2, over_none: bool) -> Option<Pos2> {
+        let area = self.workspace;
+        if !self.style.sides_reach_out || !usable(area) {
+            return None;
+        }
+        // The sides it has been clear of, so that one picked up at a side does not go back there.
+        let key = self.id.with("sides-clear");
+        let before = ctx.data(|d| d.get_temp::<SidesClear<P>>(key)).filter(|before| before.drag.0 == *drag.0 && before.drag.1 == drag.1);
+        let before = before.map_or([false; 2], |before| before.sides);
+        let sides = [before[0] || rect.left() > area.left(), before[1] || rect.right() < area.right()];
+        ctx.data_mut(|d| d.insert_temp(key, SidesClear { drag: (drag.0.clone(), drag.1), sides }));
+        if !area.y_range().contains(pointer.y) {
+            return None;
+        }
+        let inside = area.x_range().shrink(1.0);
+        if !area.x_range().contains(pointer.x) {
+            return Some(pos2(pointer.x.clamp(inside.min, inside.max), pointer.y));
+        }
+        let reaches = [sides[0] && rect.left() <= area.left(), sides[1] && rect.right() >= area.right()];
+        match reaches {
+            [true, false] if over_none => Some(pos2(inside.min, pointer.y)),
+            [false, true] if over_none => Some(pos2(inside.max, pointer.y)),
+            _ => None,
+        }
     }
 
     /// Whether `panel` has no other tab in its group.

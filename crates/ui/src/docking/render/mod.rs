@@ -90,7 +90,7 @@ mod preview;
 mod room;
 mod sizes;
 
-pub(in crate::docking) use aim::Aiming;
+pub(in crate::docking) use aim::{Aiming, SidesClear};
 pub(in crate::docking) use room::Painted;
 
 pub(in crate::docking) use sizes::{DROP_MARGIN, Drawn, RowItem, Sizer, row_drag, row_range};
