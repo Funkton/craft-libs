@@ -31,7 +31,7 @@ pub use dock_model::{Column, ColumnLocation, Group, GroupLocation, PanelState, S
 pub use hits::{Divider, Hit, ResizeEdge};
 pub use model::{Action, DockError, Floating, Layout, Location, MAX_DEPTH, MAX_PANELS, Monitor, Node, Permissions, Placement, StackEntry, Zone};
 pub use paint::{ChromePart, DragGhost, DropKind, DropPreview};
-pub use render::{close_flyout, flyout, open_flyout};
+pub use render::{close_flyout, flyout, flyout_rect, open_flyout};
 pub use surface::{
     DockArea, DockContent, DockEvent, DockHeights, DockOutput, DockStyle, DropFeedback, DropRequest, FloatSpace, HidePanels, PanelLimits, TabClose,
     WindowFiles, WindowKind, begin_drag, cancel_drag, float_space, is_dragging, route_app_drag, send_keys, typing_window,

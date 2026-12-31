@@ -217,6 +217,23 @@ pub struct DockStyle {
     /// A column's menu has the Auto-Collapse item, for a host that acts on
     /// [`DockEvent::ToggleAutoCollapse`]. Default true.
     pub auto_collapse_item: bool,
+    /// [D] Seconds the pointer rests on a panel's icon in an iconic column before its flyout
+    /// opens (`None`: only a click opens it). A flyout opened so closes once the pointer has been
+    /// off both the icon and the flyout for [`Self::flyout_close_delay`], but not while a text
+    /// field in it has the keyboard, a press that began in it is held, or a popup is open. A click
+    /// on the icon keeps it open, and the next one closes it; while one is kept open, resting on
+    /// another icon opens nothing.
+    pub flyout_open_delay: Option<f32>,
+    /// [D] See [`Self::flyout_open_delay`]. Default 0.
+    pub flyout_close_delay: f32,
+    /// [D] A flyout is as high as the area and as wide as its column when expanded. Off: it
+    /// stands beside its icons and fits its panel's content. Default false.
+    pub flyout_full_height: bool,
+    /// [D] The whole of a column's bar is its »/« button, with the arrows in its middle; a drag
+    /// still moves the column and a right click opens its menu. A double click counts as one
+    /// click. Off: the button is at the bar's outer end, and a double click on the rest does the
+    /// same. Default false.
+    pub column_bar_toggles: bool,
     /// The style of every menu the area opens and of their submenus, frame included. `None`
     /// keeps egui's menu style.
     pub menu_style: Option<egui::style::StyleModifier>,
@@ -326,6 +343,10 @@ impl DockStyle {
             strip_drags_group: true,
             double_click_minimizes: true,
             auto_collapse_item: true,
+            flyout_open_delay: None,
+            flyout_close_delay: 0.0,
+            flyout_full_height: false,
+            column_bar_toggles: false,
             menu_style: None,
         }
     }
@@ -386,6 +407,8 @@ impl DockStyle {
             self.iconic_label_width,
             self.target_hold,
             self.target_delay,
+            self.flyout_open_delay.unwrap_or(0.0),
+            self.flyout_close_delay,
             self.tab_inset,
             self.tab_gap,
         ]

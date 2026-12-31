@@ -72,4 +72,9 @@ pub enum ChromePart<'a, P> {
     /// Its outline, painted after everything in it. `resizable` when its edges take a drag, and
     /// `corner` when the pointer or the keyboard is on the bottom right corner's handle.
     WindowOutline { rect: Rect, panel: &'a P, resizable: bool, corner: bool },
+    /// [D] The bar above a dock column, with [`super::DockStyle::column_bar_toggles`]. `left` when
+    /// its arrows point left, the way the column goes when the bar is clicked. `iconic` over icons,
+    /// which have no border of their own under it. `lit` under the pointer or with the keyboard,
+    /// `held` while pressed.
+    ColumnBar { rect: Rect, panel: &'a P, iconic: bool, left: bool, lit: bool, held: bool },
 }

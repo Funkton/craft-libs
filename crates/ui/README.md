@@ -46,6 +46,11 @@ and `hovered_text` is the name of one under the pointer.
 `double_click_minimizes` and `auto_collapse_item` turn off that gesture and that item
 of a column's menu.
 
+`DockStyle::flyout_open_delay` opens the flyout of an iconic column while the pointer
+rests on an icon and `flyout_close_delay` closes it once the pointer has left; a click
+keeps it open, `flyout_full_height` makes it as high as the area, and `flyout_rect`
+says where it is. `column_bar_toggles` makes the whole bar above a column its »/«
+button, which `ChromePart::ColumnBar` lets the host paint.
 `DockStyle::target_hold` and `target_delay` keep a drag's drop while the pointer
 stays near it, over a still copy of the layout; the middle of a body always joins
 its group. `open_place_holds` off lets the drop go as soon as the pointer is in another

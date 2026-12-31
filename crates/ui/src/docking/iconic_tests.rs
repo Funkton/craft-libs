@@ -434,3 +434,136 @@ fn floating_windows_stay_inside_the_float_bounds() {
     let title = hit(&d, Hit::Title(5));
     assert!(title.top() >= 30.0, "{title:?}");
 }
+
+const OPEN: f32 = 0.3;
+const CLOSE: f32 = 0.2;
+
+/// A driver whose flyouts follow the pointer.
+fn resting(layout: Layout<u32>) -> Driver {
+    DockDriver::new(layout, Content).with_style(|style| {
+        style.flyout_open_delay = Some(OPEN);
+        style.flyout_close_delay = CLOSE;
+        style.flyout_full_height = true;
+    })
+}
+
+/// Frames that take `seconds`, and their actions.
+fn pass(d: &mut Driver, seconds: f32) -> Vec<Action<u32>> {
+    (0..(seconds * 60.0).round() as usize).flat_map(|_| d.step(Vec::new()).actions).collect()
+}
+
+#[test]
+fn a_flyout_opens_while_the_pointer_rests_on_its_icon() {
+    let mut d = resting(docked(&[&[1, 2], &[3]], true));
+    let (two, three) = (hit(&d, Hit::Icon(2)).center(), hit(&d, Hit::Icon(3)).center());
+    d.move_to(two);
+    pass(&mut d, OPEN - 0.05);
+    assert_eq!(open(&d), None, "not before its time");
+    d.move_to(CANVAS);
+    pass(&mut d, 1.0);
+    assert_eq!(open(&d), None, "nor in passing");
+
+    d.move_to(two);
+    let actions = pass(&mut d, OPEN + 0.05);
+    assert_eq!(open(&d), Some(2));
+    assert_eq!(actions, [Action::Activate { panel: 2 }], "once, though the pointer stays");
+    pass(&mut d, 1.0);
+    assert_eq!(open(&d), Some(2), "it stays while the pointer is on the icon");
+    let rect = flyout_rect::<u32>(&d.ctx, d.id).unwrap();
+    assert_eq!(rect, Rect::from_min_max(pos2(36.0, 0.0), pos2(276.0, 600.0)), "the area's height, the column's width");
+    assert_eq!(texts(&d).iter().filter(|t| *t == "Panel 2").count(), 1, "its tab names it, and no tooltip");
+
+    d.move_to(three);
+    pass(&mut d, OPEN + 0.05);
+    assert_eq!(open(&d), Some(3), "another icon changes it");
+}
+
+#[test]
+fn a_flyout_opened_by_resting_closes_after_the_pointer() {
+    let mut d = resting(docked(&[&[1, 2], &[3]], true));
+    let icon = hit(&d, Hit::Icon(2)).center();
+    d.move_to(icon);
+    pass(&mut d, OPEN + 0.05);
+    d.move_to(pos2(150.0, 500.0));
+    pass(&mut d, 2.0);
+    assert_eq!(open(&d), Some(2), "it stays under the pointer");
+    d.move_to(CANVAS);
+    pass(&mut d, CLOSE - 0.05);
+    assert_eq!(open(&d), Some(2));
+    d.move_to(pos2(150.0, 500.0));
+    d.move_to(CANVAS);
+    pass(&mut d, CLOSE - 0.05);
+    assert_eq!(open(&d), Some(2), "back inside starts the time again");
+    pass(&mut d, 0.1);
+    assert_eq!(open(&d), None);
+
+    // A press that began in it holds it.
+    d.move_to(icon);
+    pass(&mut d, OPEN + 0.05);
+    d.press(pos2(150.0, 500.0));
+    d.move_to(CANVAS);
+    pass(&mut d, 1.0);
+    assert_eq!(open(&d), Some(2));
+    d.release(CANVAS);
+    pass(&mut d, CLOSE + 0.05);
+    assert_eq!(open(&d), None);
+
+    // Closed by the host under a resting pointer, it waits for the pointer to come again.
+    d.move_to(icon);
+    pass(&mut d, OPEN + 0.05);
+    close_flyout::<u32>(&d.ctx, d.id);
+    pass(&mut d, 1.0);
+    assert_eq!(open(&d), None);
+    d.move_to(CANVAS);
+    d.move_to(icon);
+    pass(&mut d, OPEN + 0.05);
+    assert_eq!(open(&d), Some(2));
+}
+
+#[test]
+fn a_click_keeps_a_flyout_that_opened_by_resting() {
+    let mut d = resting(docked(&[&[1, 2], &[3]], true));
+    let (two, three) = (hit(&d, Hit::Icon(2)).center(), hit(&d, Hit::Icon(3)).center());
+    for wait in [0.0, OPEN + 0.05] {
+        d.move_to(two);
+        pass(&mut d, wait);
+        d.click(two);
+        d.move_to(CANVAS);
+        pass(&mut d, 1.0);
+        assert_eq!(open(&d), Some(2), "clicked after {wait}");
+        d.move_to(three);
+        pass(&mut d, 1.0);
+        assert_eq!(open(&d), Some(2), "another icon's rest changes nothing");
+        d.click(two);
+        pass(&mut d, 1.0);
+        assert_eq!(open(&d), None, "the second click closes it, and it stays closed");
+        d.move_to(CANVAS);
+        d.step(Vec::new());
+    }
+}
+
+#[test]
+fn the_whole_column_bar_can_be_its_button() {
+    let mut d = DockDriver::new(docked(&[&[1, 2], &[3]], false), Content).with_style(|style| style.column_bar_toggles = true);
+    let iconic = |d: &Driver| first_column(&d.layout).iconic;
+    let bar = hit(&d, Hit::ColumnBar(1));
+    assert_eq!(bar.x_range(), egui::Rangef::new(0.0, 240.0));
+    assert!(d.hit(&Hit::Collapse(1)).is_none(), "no button of its own");
+    // Its inner end is the edge that sizes the column.
+    for x in [4.0, 120.0, 230.0] {
+        d.click(pos2(x, bar.center().y));
+        assert!(iconic(&d), "{x}");
+        pass(&mut d, 1.0);
+        d.click(hit(&d, Hit::ColumnBar(1)).center());
+        assert!(!iconic(&d), "{x}");
+        pass(&mut d, 1.0);
+    }
+    // Both clicks of a double click are on the bar, which is still there at its left.
+    let at = pos2(10.0, bar.center().y);
+    d.click(at);
+    d.click(at);
+    assert!(iconic(&d), "a double click is one");
+    pass(&mut d, 1.0);
+    let out = d.drag(hit(&d, Hit::ColumnBar(1)).center(), CANVAS);
+    assert!(matches!(out.actions.as_slice(), [Action::MoveColumn { .. }]), "{:?}", out.actions);
+}

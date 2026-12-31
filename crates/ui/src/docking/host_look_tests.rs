@@ -51,6 +51,7 @@ impl DockContent<u32> for Host {
             ChromePart::WindowTitle { rect, .. } => ("title", rect),
             ChromePart::WindowClose { rect, .. } => ("close", rect),
             ChromePart::WindowOutline { rect, corner, .. } => (if corner { "outline, corner" } else { "outline" }, rect),
+            ChromePart::ColumnBar { rect, .. } => ("column bar", rect),
         };
         self.parts.push((name, rect));
         if self.chrome {

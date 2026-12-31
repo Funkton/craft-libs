@@ -10,7 +10,7 @@ use egui::{Context, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, p
 
 use super::{GroupKind, Renderer, RowItem, row_drag, row_range, stripless};
 use crate::docking::{
-    Action, Column, DockEvent, DockHeights, DockStyle, DropTarget, Group, GroupDrag, GroupGesture, Node, Placement, Side, Target, Zone,
+    Action, ChromePart, Column, DockEvent, DockHeights, DockStyle, DropTarget, Group, GroupDrag, GroupGesture, Node, Placement, Side, Target, Zone,
     dock_model::Unit,
     targets::{
         DockDrop, DockTarget, SIDE_EDGE_ZONE_DEPTH, STRIP_REACH, body_zone, column_edge, drop_zone, horizontal_line, resolve_dock, usable,
@@ -421,7 +421,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
     }
 
     /// Width bounds of an expanded column from its panels' limits.
-    fn column_bounds(&self, column: &Column<P>) -> (f32, f32) {
+    pub(super) fn column_bounds(&self, column: &Column<P>) -> (f32, f32) {
         let mut lo = self.style.min_pane;
         let mut hi = f32::INFINITY;
         for panel in column.groups.iter().flat_map(|g| g.panels.iter()) {
@@ -594,9 +594,18 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
 
     /// The column bar: the »/« button at its outer end, the rest drags the column (S6),
     /// toggles iconic on double-click (M2) and opens the column menu (U1).
+    ///
+    /// With [`DockStyle::column_bar_toggles`] the whole bar is the button.
     fn column_bar(&mut self, ui: &mut Ui, column: &Column<P>, first: &P, bar: Rect, rect: Rect, edge: Edge) {
-        ui.painter().rect_filled(bar, 0.0, self.style.tab_background);
-        let width = COLLAPSE_WIDTH.min(bar.width());
+        let whole = self.style.column_bar_toggles;
+        if !whole {
+            ui.painter().rect_filled(bar, 0.0, self.style.tab_background);
+        }
+        // The arrows point where the column goes: towards the window edge when it collapses.
+        let left = (edge == Edge::Left) != column.iconic;
+        let glyph = if left { "«" } else { "»" };
+        let button_label = if column.iconic { self.style.expand_column_label.clone() } else { self.style.collapse_column_label.clone() };
+        let width = if whole { 0.0 } else { COLLAPSE_WIDTH.min(bar.width()) };
         let (button, grip) = match edge {
             Edge::Left => (
                 Rect::from_min_max(bar.min, pos2(bar.left() + width, bar.bottom())),
@@ -611,10 +620,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         if usable(button) {
             let response = ui.interact(button, self.id.with(("column-collapse", Some(first))), Sense::click());
             self.register_interaction(ui.ctx(), response.id);
-            let button_label = if column.iconic { &self.style.expand_column_label } else { &self.style.collapse_column_label };
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), button_label));
-            // The arrows point where the column goes: towards the window edge when it collapses.
-            let glyph = if (edge == Edge::Left) != column.iconic { "«" } else { "»" };
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &button_label));
             let color = if response.hovered() || response.has_focus() { self.style.text } else { self.style.inactive_text };
             ui.painter().with_clip_rect(button).text(button.center(), egui::Align2::CENTER_CENTER, glyph, self.style.font.clone(), color);
             if response.clicked() {
@@ -626,9 +632,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         }
         let movable = column.groups.iter().flat_map(|g| g.panels.iter()).all(|p| self.permissions(p).movable);
         let response = ui.interact(grip, self.id.with(("column-bar", Some(first))), Sense::click_and_drag());
-        let response = if movable { response.on_hover_cursor(egui::CursorIcon::Grab) } else { response };
+        let response = if movable && !whole { response.on_hover_cursor(egui::CursorIcon::Grab) } else { response };
         self.register_interaction(ui.ctx(), response.id);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), self.move_column_name(column)));
+        response.widget_info(|| {
+            let name = if whole { button_label.clone() } else { self.move_column_name(column) };
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name)
+        });
         if movable && response.drag_started() {
             let origin = ui.input(|i| i.pointer.press_origin()).or_else(|| ui.ctx().pointer_interact_pos()).unwrap_or(grip.center());
             let drag = GroupDrag {
@@ -641,10 +650,20 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             };
             ui.ctx().data_mut(|d| d.insert_temp(self.id.with("group-drag"), drag));
         }
-        if response.double_clicked() {
+        // The second click of a double click does not undo the first.
+        let toggled = if whole { response.clicked() && !response.double_clicked() && !response.triple_clicked() } else { response.double_clicked() };
+        if toggled {
             self.output.actions.push(Action::SetIconic { panel: first.clone(), iconic: !column.iconic });
         }
-        if response.has_focus() || response.hovered() {
+        let lit = response.has_focus() || response.hovered();
+        if whole {
+            let held = response.is_pointer_button_down_on();
+            if !self.chrome(ui, &ChromePart::ColumnBar { rect: bar, panel: first, iconic: column.iconic, left, lit, held }) {
+                let color = if lit { self.style.text } else { self.style.inactive_text };
+                ui.painter().rect_filled(bar, 0.0, self.style.tab_background);
+                ui.painter().with_clip_rect(bar).text(bar.center(), egui::Align2::CENTER_CENTER, glyph, self.style.font.clone(), color);
+            }
+        } else if lit {
             ui.painter().with_clip_rect(grip).rect_stroke(
                 grip.shrink(1.0),
                 0.0,
@@ -652,7 +671,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
                 StrokeKind::Inside,
             );
         }
-        let keyboard = response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space));
+        // Enter and Space click the bar when it is the button.
+        let keyboard = !whole && response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space));
         let command = if response.secondary_clicked() || keyboard {
             Some(egui::SetOpenCommand::Bool(true))
         } else if response.clicked() {
