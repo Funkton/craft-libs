@@ -637,3 +637,51 @@ fn the_whole_column_bar_can_be_its_button() {
     let out = d.drag(hit(&d, Hit::ColumnBar(1)).center(), CANVAS);
     assert!(matches!(out.actions.as_slice(), [Action::MoveColumn { .. }]), "{:?}", out.actions);
 }
+
+#[test]
+fn an_iconic_column_with_one_width_has_no_edge_to_drag() {
+    let seam = pos2(37.0, 400.0);
+    for one_width in [false, true] {
+        let mut d = DockDriver::new(docked(&[&[1, 2], &[3]], true), Content).with_style(move |style| {
+            if one_width {
+                style.iconic_max_width = style.iconic_width;
+            }
+        });
+        d.drag(seam, pos2(200.0, 400.0));
+        let width = hit(&d, Hit::Icon(1)).width();
+        assert_eq!(width == 36.0, one_width, "{width}");
+    }
+    // One saved wider is as wide as the others.
+    let mut layout = docked(&[&[1, 2], &[3]], true);
+    let Some(Node::Split { first, .. }) = &mut layout.root else { panic!() };
+    let Node::Dock { columns, .. } = first.as_mut() else { panic!() };
+    columns[0].iconic_width = Some(200.0);
+    let d = DockDriver::new(layout, Content).with_style(|style| style.iconic_max_width = style.iconic_width);
+    assert_eq!(hit(&d, Hit::Icon(1)).width(), 36.0);
+}
+
+#[test]
+fn a_drag_past_the_areas_side_is_at_that_side() {
+    let area = Rect::from_min_max(pos2(100.0, 50.0), pos2(700.0, 550.0));
+    let right = |layout: &Layout<u32>| layout.dock_path(Side::End).is_some();
+    for (reaches, to, docks) in [
+        (true, pos2(690.0, 300.0), true),
+        (false, pos2(690.0, 300.0), true),
+        // Beside the area, and outside the window.
+        (true, pos2(750.0, 300.0), true),
+        (true, pos2(900.0, 300.0), true),
+        (false, pos2(750.0, 300.0), false),
+        (false, pos2(900.0, 300.0), false),
+        // Not at its height.
+        (true, pos2(750.0, 20.0), false),
+        (true, pos2(900.0, 700.0), false),
+    ] {
+        for iconic in [true, false] {
+            let mut d =
+                DockDriver::new(docked(&[&[1], &[3]], iconic), Content).with_area(area).with_style(move |style| style.sides_reach_out = reaches);
+            let from = hit(&d, if iconic { Hit::Icon(1) } else { Hit::Tab(1) }).center();
+            d.drag(from, to);
+            assert_eq!(right(&d.layout), docks, "{reaches} {to} {iconic}: {:?}", d.layout);
+        }
+    }
+}

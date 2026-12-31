@@ -128,7 +128,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         // Touch-up also removes the pointer, but still completes a drop.
         let touch_ended = input.touch_ended;
         let float_only = input.command;
-        let aim = self.aim_group(ctx, &drag, &input);
+        let past = pointer.and_then(|pointer| self.past_side(pointer));
+        let aim = self.aim_group(ctx, &drag, &DragInput { pointer: past.or(pointer), ..input });
         if escape || !focused || !down || !has_pointer {
             cancel_drag::<P>(ctx, self.id);
             if escape || !focused {
@@ -146,7 +147,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
                 return;
             }
             let Some(pointer) = pointer.filter(|p| !self.blockers.iter().any(|r| r.contains(*p))) else { return };
-            let outside = gone || !ctx.content_rect().contains(pointer);
+            let outside = past.is_none() && (gone || !ctx.content_rect().contains(pointer));
             match drag.gesture {
                 GroupGesture::Window => self.drop_window(&drag, pointer, float_only, aim),
                 GroupGesture::Group | GroupGesture::Column => self.drop_group(&drag, pointer, float_only || outside, aim),
@@ -591,7 +592,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             return;
         }
         let float_only = input.command || drag.undock;
-        let outside = gone || !ctx.content_rect().contains(pointer);
+        let past = self.past_side(pointer);
+        let outside = past.is_none() && (gone || !ctx.content_rect().contains(pointer));
         let ghost_rect = (!released && self.style.drag_ghost).then(|| self.tab_ghost(&drag, pointer));
         self.landing_from(ctx, ghost_rect.unwrap_or(drag.tab));
         *ghost = ghost_rect.map(|rect| (drag.panel.clone(), rect));
@@ -605,7 +607,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             }
             return;
         }
-        let aim = self.aim_tab(ctx, &drag, pointer, released, float_only || outside);
+        let aim = self.aim_tab(ctx, &drag, past.unwrap_or(pointer), released, float_only || outside);
         if aim == Aim::Home {
             if released {
                 cancel_drag::<P>(ctx, self.id);

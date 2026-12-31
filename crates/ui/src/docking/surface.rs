@@ -93,6 +93,10 @@ pub struct DockStyle {
     /// [`Self::side_edge_zones`], the body of a frame or floating group that takes no tabs (a
     /// canvas) takes no drop: a release there floats as over no target.
     pub new_dock_zones: bool,
+    /// [D] A panel dragged past the docked area's left or right edge, at its height, is at that
+    /// edge: over what stands beside the area, and outside the window, where it otherwise
+    /// floats. Default false.
+    pub sides_reach_out: bool,
     /// [D] Height of the bar above each dock column. It drags the column and holds its »/« button.
     pub column_bar_height: f32,
     /// [D] Height of the band centred on the seam between two stacked groups in a dock column
@@ -108,7 +112,8 @@ pub struct DockStyle {
     pub icon_size: f32,
     /// [D] Width of an iconic column without a saved width, and the narrowest it gets.
     pub iconic_width: f32,
-    /// [D] Widest an iconic column gets by dragging its inner edge.
+    /// [D] Widest an iconic column gets by dragging its inner edge. At [`Self::iconic_width`] it
+    /// has that one width, and no edge to drag.
     pub iconic_max_width: f32,
     /// [D] An iconic column at least this wide shows panel names beside the icons.
     pub iconic_label_width: f32,
@@ -302,6 +307,7 @@ impl DockStyle {
             side_zone_fraction: 1.0 / 3.0,
             drop_line_width: 4.0,
             new_dock_zones: true,
+            sides_reach_out: false,
             column_bar_height: 14.0,
             seam_band: 28.0,
             column_edge_band: 28.0,
