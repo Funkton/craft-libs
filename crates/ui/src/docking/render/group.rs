@@ -197,6 +197,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         false
     }
 
+    /// `panel` alone in `rect`, with no strip over it and a group's border round it.
+    pub(super) fn bare_panel(&mut self, ui: &mut Ui, panel: &P, rect: Rect) {
+        self.contents(ui, panel, rect);
+        if !self.chrome(ui, &ChromePart::GroupBorder { rect, active: panel, floating: false }) {
+            ui.painter().rect_stroke(rect, 0.0, self.style.border, StrokeKind::Inside);
+        }
+    }
+
     /// What a tab grows by for its × ([`crate::docking::DockStyle::tab_close_buttons`]): the ×
     /// and half the tab padding, for a closable panel; else nothing.
     fn close_width(&self, panel: &P) -> f32 {

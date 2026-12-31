@@ -48,15 +48,16 @@ of a column's menu.
 
 `DockStyle::flyout_open_delay` opens the flyout of an iconic column while the pointer
 rests on an icon and `flyout_close_delay` closes it once the pointer has left; a click
-keeps it open, `flyout_full_height` makes it as high as the area, and `flyout_rect`
-says where it is. `column_bar_toggles` makes the whole bar above a column its »/«
+opens it at once, `flyout_full_height` makes it as high as the area, `flyout_tabs` off
+leaves its tabs out, `flyout_slide_time` slides it out of its column and back, and
+`flyout_rect` says where it is. `column_bar_toggles` makes the whole bar above a column its »/«
 button, which `ChromePart::ColumnBar` lets the host paint.
 `DockStyle::target_hold` and `target_delay` keep a drag's drop while the pointer
 stays near it, over a still copy of the layout; the middle of a body always joins
 its group. `open_place_holds` off lets the drop go as soon as the pointer is in another
 zone, also inside the place that is open. `stock_tab_menu` leaves the
 library's items out of a tab's menu, and `menu_style` with `menu_divider` styles
-every menu the area opens. All are off by default, but for `strip_drags_group`,
+every menu the area opens. All are off by default, but for `flyout_tabs`, `strip_drags_group`,
 `open_place_holds` and `stock_tab_menu`, which are on and keep the stock behaviour.
 
 Compatibility and target-size audit: before these hooks, resizable frames already

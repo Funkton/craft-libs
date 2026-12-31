@@ -221,14 +221,20 @@ pub struct DockStyle {
     /// opens (`None`: only a click opens it). A flyout opened so closes once the pointer has been
     /// off both the icon and the flyout for [`Self::flyout_close_delay`], but not while a text
     /// field in it has the keyboard, a press that began in it is held, or a popup is open. A click
-    /// on the icon keeps it open, and the next one closes it; while one is kept open, resting on
-    /// another icon opens nothing.
+    /// on the icon opens it at once and does not hold it. One the host opens waits for the pointer
+    /// to come to it before it closes so.
     pub flyout_open_delay: Option<f32>,
     /// [D] See [`Self::flyout_open_delay`]. Default 0.
     pub flyout_close_delay: f32,
     /// [D] A flyout is as high as the area and as wide as its column when expanded. Off: it
     /// stands beside its icons and fits its panel's content. Default false.
     pub flyout_full_height: bool,
+    /// [D] A flyout has the tab strip of its group. Off: it shows the panel of its icon alone,
+    /// with the group's border. Default true.
+    pub flyout_tabs: bool,
+    /// [D] Seconds a flyout takes to slide out from its column, and back when it closes, by
+    /// [`Self::preview_easing`]. 0, the default, shows and hides it at once.
+    pub flyout_slide_time: f32,
     /// [D] The whole of a column's bar is its »/« button, with the arrows in its middle; a drag
     /// still moves the column and a right click opens its menu. A double click counts as one
     /// click. Off: the button is at the bar's outer end, and a double click on the rest does the
@@ -346,6 +352,8 @@ impl DockStyle {
             flyout_open_delay: None,
             flyout_close_delay: 0.0,
             flyout_full_height: false,
+            flyout_tabs: true,
+            flyout_slide_time: 0.0,
             column_bar_toggles: false,
             menu_style: None,
         }
@@ -409,6 +417,7 @@ impl DockStyle {
             self.target_delay,
             self.flyout_open_delay.unwrap_or(0.0),
             self.flyout_close_delay,
+            self.flyout_slide_time,
             self.tab_inset,
             self.tab_gap,
         ]

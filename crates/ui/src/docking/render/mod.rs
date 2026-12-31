@@ -80,7 +80,7 @@ pub(in crate::docking) use frame::{FrameState, view};
 pub(in crate::docking) use group::GroupKind;
 
 pub(in crate::docking) use iconic::Iconic;
-pub use iconic::{close_flyout, flyout, flyout_rect, open_flyout};
+pub use iconic::{close_flyout, flyout, flyout_layer, flyout_rect, open_flyout};
 
 #[cfg(test)]
 pub(in crate::docking) use dock::{GroupSize, fit_widths, group_heights};

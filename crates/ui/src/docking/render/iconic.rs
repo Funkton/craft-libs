@@ -5,6 +5,7 @@
 
 use std::{fmt::Debug, hash::Hash};
 
+use egui::emath::GuiRounding as _;
 use egui::{Context, Id, Key, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 
 use super::{GroupKind, Renderer, dock::Edge};
@@ -27,10 +28,38 @@ const FLYOUT_HEIGHT: f32 = 320.0;
 #[derive(Clone)]
 struct Open<P> {
     panel: P,
-    /// Opened by a click or the host, so the pointer leaving does not close it.
+    /// Opened by the host, and the pointer has not come to it yet.
     kept: bool,
     /// Since when the pointer has been off its icon and the flyout with nothing holding it open.
     away: Option<f64>,
+    slide: Slide,
+}
+
+/// How far a flyout is out of its column ([`DockStyle::flyout_slide_time`]).
+#[derive(Clone, Copy, Default)]
+struct Slide {
+    /// How much of it shows, from 0 to 1, when last drawn.
+    shown: f32,
+    /// How much showed when it set out, and when that was.
+    from: f32,
+    since: f64,
+    /// On its way back in, after which it is gone.
+    closing: bool,
+}
+
+impl Slide {
+    /// On its way out or in from where it is.
+    fn turned(self, now: f64, closing: bool) -> Self {
+        Self { from: self.shown, since: now, closing, ..self }
+    }
+
+    fn at(self, now: f64, style: &DockStyle) -> Self {
+        let time = f64::from(style.flyout_slide_time);
+        let spent = if time > 0.0 { ((now - self.since) / time).clamp(0.0, 1.0) as f32 } else { 1.0 };
+        let to = if self.closing { 0.0 } else { 1.0 };
+        let shown = if spent >= 1.0 { to } else { self.from + (to - self.from) * (style.preview_easing)(spent) };
+        Self { shown, ..self }
+    }
 }
 
 /// The icon under the pointer, with [`DockStyle::flyout_open_delay`].
@@ -54,34 +83,62 @@ fn key(area: Id) -> Id {
 /// The flyout shows from the next frame on. [`crate::docking::DockArea::raise_panel`] does the
 /// same for a panel the Window menu opens.
 pub fn open_flyout<P: Clone + Send + Sync + 'static>(ctx: &Context, area_id: Id, panel: P) {
-    ctx.data_mut(|d| d.insert_temp(key(area_id), Open { panel, kept: true, away: None }));
+    show(ctx, area_id, panel, true);
+}
+
+/// Open `panel`'s flyout from where the one that is there stands.
+fn show<P: Clone + Send + Sync + 'static>(ctx: &Context, area: Id, panel: P, kept: bool) {
+    let now = ctx.input(|i| i.time);
+    let before = ctx.data(|d| d.get_temp::<Open<P>>(key(area))).map(|open| open.slide);
+    let slide = match before {
+        Some(slide) if !slide.closing => slide,
+        before => before.unwrap_or_default().turned(now, false),
+    };
+    if before.is_none() {
+        ctx.move_to_top(FloatingFrame::layer(area.with("flyout")));
+    }
+    ctx.data_mut(|d| d.insert_temp(key(area), Open { panel, kept, away: None, slide }));
+    ctx.request_repaint();
 }
 
 /// [D] Close the area's flyout. With [`DockStyle::flyout_open_delay`], a pointer resting on its
 /// icon does not open it again until it has left the icon.
 pub fn close_flyout<P: Clone + Send + Sync + 'static>(ctx: &Context, area_id: Id) {
-    forget::<P>(ctx, area_id);
+    let now = ctx.input(|i| i.time);
     ctx.data_mut(|d| {
+        if let Some(mut open) = d.get_temp::<Open<P>>(key(area_id)).filter(|open| !open.slide.closing) {
+            open.slide = open.slide.turned(now, true);
+            d.insert_temp(key(area_id), open);
+        }
         if let Some(mut rest) = d.get_temp::<Rest<P>>(rest_key(area_id)) {
             rest.spent = true;
             d.insert_temp(rest_key(area_id), rest);
         }
     });
+    ctx.request_repaint();
 }
 
 fn forget<P: Clone + Send + Sync + 'static>(ctx: &Context, area_id: Id) {
     ctx.data_mut(|d| d.remove::<Open<P>>(key(area_id)));
 }
 
-/// [D] Where the area's flyout was last drawn, while one is open.
+/// [D] Where the area's flyout was last drawn, while one is open: what is out of its column.
 pub fn flyout_rect<P: Clone + Send + Sync + 'static>(ctx: &Context, area_id: Id) -> Option<Rect> {
     flyout::<P>(ctx, area_id)?;
     ctx.memory(|m| m.area_rect(area_id.with("flyout")))
 }
 
-/// [D] The panel whose icon opened the area's flyout, while one is open.
+/// [D] The layer the area's flyouts are drawn in. A panel body in it that is sliding
+/// ([`DockStyle::flyout_slide_time`]) has its whole size in `Ui::max_rect` and what is out of the
+/// column in `Ui::clip_rect`.
+pub fn flyout_layer(area_id: Id) -> egui::LayerId {
+    FloatingFrame::layer(area_id.with("flyout"))
+}
+
+/// [D] The panel whose icon opened the area's flyout, while one is open. None once it is on its
+/// way back into its column.
 pub fn flyout<P: Clone + Send + Sync + 'static>(ctx: &Context, area_id: Id) -> Option<P> {
-    ctx.data(|d| d.get_temp::<Open<P>>(key(area_id))).map(|open| open.panel)
+    ctx.data(|d| d.get_temp::<Open<P>>(key(area_id))).filter(|open| !open.slide.closing).map(|open| open.panel)
 }
 
 /// The flyout last reported by [`crate::docking::DockEvent::FlyoutChanged`].
@@ -205,7 +262,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             let band = Rect::from_min_max(pos2(rect.left(), band_top), pos2(rect.right(), (rect.top() + GROUP_BAND).min(rect.bottom())));
             self.icon_grip(ui, group, band, rect.top(), column.width);
             // The state again: a click above may have opened or closed this group's flyout.
-            if flyout::<P>(ui.ctx(), self.id).is_some_and(|p| group.panels.contains(&p)) {
+            let open = ui.ctx().data(|d| d.get_temp::<Open<P>>(key(self.id)));
+            if open.is_some_and(|open| group.panels.contains(&open.panel)) {
                 self.iconic.request = Some(Request { group: group.clone(), icons: rect.intersect(view), column: view, edge, width: expanded });
             }
             bands.push((first.clone(), rect));
@@ -300,17 +358,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             response.clone().on_hover_text(&label);
         }
         if response.clicked() {
-            // A click on the icon of a flyout that opened by itself keeps it.
-            let kept = ui.ctx().data(|d| d.get_temp::<Open<P>>(key(self.id))).is_some_and(|open| open.kept);
-            if current && kept {
+            if current && !rests {
                 close_flyout::<P>(ui.ctx(), self.id);
-            } else if current {
-                open_flyout(ui.ctx(), self.id, panel.clone());
-            } else {
-                if showing.is_none() {
-                    ui.ctx().move_to_top(FloatingFrame::layer(self.id.with("flyout")));
-                }
-                open_flyout(ui.ctx(), self.id, panel.clone());
+            } else if !current {
+                show(ui.ctx(), self.id, panel.clone(), false);
                 self.output.actions.push(crate::docking::Action::Activate { panel: panel.clone() });
                 self.output.focused = Some(panel.clone());
             }
@@ -363,29 +414,24 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
             }
             None => d.remove::<Rest<P>>(rest_key(self.id)),
         });
-        // The icon whose flyout is to open: not one that is open, nor any while one is kept.
-        let waiting = rest.as_ref().filter(|rest| !rest.spent && open.as_ref().is_none_or(|open| !open.kept && open.panel != rest.panel));
+        let open = open.filter(|open| !open.slide.closing);
+        // The icon whose flyout is to open.
+        let waiting = rest.as_ref().filter(|rest| !rest.spent && open.as_ref().is_none_or(|open| open.panel != rest.panel));
         if let Some(rest) = waiting {
             if down || popup {
                 // The time on the icon counts from when nothing else is going on.
                 ctx.data_mut(|d| d.insert_temp(rest_key(self.id), Rest { since: now, ..rest.clone() }));
             } else if now - rest.since >= open_delay {
-                if open.is_none() {
-                    ctx.move_to_top(FloatingFrame::layer(self.id.with("flyout")));
-                }
-                ctx.data_mut(|d| {
-                    d.insert_temp(rest_key(self.id), Rest { spent: true, ..rest.clone() });
-                    d.insert_temp(key(self.id), Open { panel: rest.panel.clone(), kept: false, away: None });
-                });
+                ctx.data_mut(|d| d.insert_temp(rest_key(self.id), Rest { spent: true, ..rest.clone() }));
+                show(ctx, self.id, rest.panel.clone(), false);
                 self.output.actions.push(crate::docking::Action::Activate { panel: rest.panel.clone() });
-                ctx.request_repaint();
             } else {
                 wake(open_delay - (now - rest.since));
             }
             return;
         }
 
-        let Some(mut open) = open.filter(|open| !open.kept) else { return };
+        let Some(mut open) = open else { return };
         let layer = FloatingFrame::layer(self.id.with("flyout"));
         let within = |pos: Option<Pos2>| pos.zip(self.iconic.rect).is_some_and(|(pos, rect)| rect.contains(pos));
         let (pointer, pressed) = ctx.input(|i| (i.pointer.latest_pos().filter(|_| i.pointer.has_pointer()), i.pointer.press_origin()));
@@ -395,11 +441,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         let on_icon = rest.is_some_and(|rest| rest.panel == open.panel);
         if on_icon || within(pointer) || typing || popup || (down && within(pressed)) {
             open.away = None;
-        } else {
+            open.kept &= !on_icon && !within(pointer);
+        } else if !open.kept {
             let since = *open.away.get_or_insert(now);
             if now - since >= close_delay {
                 close_flyout::<P>(ctx, self.id);
-                ctx.request_repaint();
                 return;
             }
             wake(close_delay - (now - since));
@@ -416,7 +462,18 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         let id = self.id.with("flyout");
         if self.iconic.auto_collapse && self.flyout_dismissed(ctx, id, request.column) {
             close_flyout::<P>(ctx, self.id);
+        }
+        let Some(mut open) = ctx.data(|d| d.get_temp::<Open<P>>(key(self.id))) else { return };
+        open.slide = open.slide.at(ctx.input(|i| i.time), self.style);
+        let slide = open.slide;
+        if slide.closing && slide.shown <= 0.0 {
+            forget::<P>(ctx, self.id);
             return;
+        }
+        let panel = open.panel.clone();
+        ctx.data_mut(|d| d.insert_temp(key(self.id), open));
+        if slide.closing || slide.shown < 1.0 {
+            ctx.request_repaint();
         }
         let bounds = self.workspace.intersect(self.float_bounds);
         let width = request.width.max(self.style.min_pane).min(bounds.width());
@@ -440,12 +497,27 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Renderer<'_, P> {
         };
         let top = request.icons.top().min(bounds.bottom() - height).max(bounds.top());
         let rect = Rect::from_min_size(pos2(left, top), vec2(width, height));
+        // Sliding out from the column, what is still under it is cut off.
+        let hidden = ((1.0 - slide.shown) * width).round_to_pixels(ctx.pixels_per_point()).min(width);
+        let (visible, full) = match request.edge {
+            Edge::Left => (rect.with_max_x(rect.right() - hidden), rect.translate(vec2(-hidden, 0.0))),
+            Edge::Right => (rect.with_min_x(rect.left() + hidden), rect.translate(vec2(hidden, 0.0))),
+        };
+        if !usable(visible) {
+            return;
+        }
         let style = ChromeStyle::from_dock(self.style);
         let group = request.group;
         // One as high as the area looks as its group does docked, with its border alone.
         let response =
-            FloatingFrame::new(id, rect).bounds(bounds).resizable(false).bare(self.style.flyout_full_height).show(ctx, &style, |ui, rect| {
-                self.group(ui, &group.panels, group.active, false, rect, GroupKind::Dock);
+            FloatingFrame::new(id, visible).bounds(bounds).resizable(false).bare(self.style.flyout_full_height).show(ctx, &style, |ui, _| {
+                let mut ui = ui.new_child(UiBuilder::new().max_rect(full));
+                ui.set_clip_rect(visible.intersect(ui.clip_rect()));
+                if self.style.flyout_tabs {
+                    self.group(&mut ui, &group.panels, group.active, false, full, GroupKind::Dock);
+                } else {
+                    self.bare_panel(&mut ui, &panel, full);
+                }
             });
         self.iconic.rect = Some(response.rect);
     }

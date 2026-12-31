@@ -217,7 +217,10 @@ impl<'a> FloatingFrame<'a> {
             .fixed_pos(rect.min)
             .default_size(rect.size())
             .movable(false)
-            .constrain_to(bounds);
+            .constrain_to(bounds)
+            // `rect` is within the bounds already. Constrained, the area would be moved by its
+            // size of the frame before.
+            .constrain(false);
         let shown = area.show(ctx, |ui| {
             ui.multiply_opacity(self.opacity);
             // Drawn at `rect` itself, also in egui's first (sizing) pass of a new area.

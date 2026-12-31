@@ -521,24 +521,94 @@ fn a_flyout_opened_by_resting_closes_after_the_pointer() {
 }
 
 #[test]
-fn a_click_keeps_a_flyout_that_opened_by_resting() {
+fn a_click_opens_a_resting_flyout_at_once_and_does_not_hold_it() {
     let mut d = resting(docked(&[&[1, 2], &[3]], true));
     let (two, three) = (hit(&d, Hit::Icon(2)).center(), hit(&d, Hit::Icon(3)).center());
-    for wait in [0.0, OPEN + 0.05] {
-        d.move_to(two);
-        pass(&mut d, wait);
+    d.click(two);
+    assert_eq!(open(&d), Some(2), "without the wait");
+    d.click(two);
+    pass(&mut d, 1.0);
+    assert_eq!(open(&d), Some(2), "a second click changes nothing");
+    d.click(three);
+    assert_eq!(open(&d), Some(3), "another icon's changes it at once");
+    d.move_to(CANVAS);
+    pass(&mut d, CLOSE + 0.05);
+    assert_eq!(open(&d), None, "the pointer gone, it closes");
+
+    // One the host opens waits for the pointer to come to it.
+    open_flyout(&d.ctx, d.id, 3u32);
+    pass(&mut d, 1.0);
+    assert_eq!(open(&d), Some(3));
+    d.move_to(three);
+    d.move_to(CANVAS);
+    pass(&mut d, CLOSE + 0.05);
+    assert_eq!(open(&d), None);
+}
+
+#[test]
+fn a_flyout_slides_out_of_its_column_and_back() {
+    let canvas = pos2(400.0, 400.0);
+    for (rtl, edge) in [(false, 36.0), (true, 764.0)] {
+        let mut d = DockDriver::new(docked(&[&[1, 2], &[3]], true), Content).with_style(move |style| {
+            style.flyout_open_delay = Some(OPEN);
+            style.flyout_full_height = true;
+            style.flyout_slide_time = 0.2;
+            style.right_to_left = rtl;
+            style.new_dock_zones = true;
+        });
+        let two = hit(&d, Hit::Icon(2)).center();
         d.click(two);
-        d.move_to(CANVAS);
-        pass(&mut d, 1.0);
-        assert_eq!(open(&d), Some(2), "clicked after {wait}");
-        d.move_to(three);
-        pass(&mut d, 1.0);
-        assert_eq!(open(&d), Some(2), "another icon's rest changes nothing");
-        d.click(two);
-        pass(&mut d, 1.0);
-        assert_eq!(open(&d), None, "the second click closes it, and it stays closed");
-        d.move_to(CANVAS);
+        let mut widths = Vec::new();
+        for _ in 0..30 {
+            d.step(Vec::new());
+            let Some(rect) = flyout_rect::<u32>(&d.ctx, d.id) else { continue };
+            let side = if rtl { rect.right() } else { rect.left() };
+            assert_eq!(side, edge, "it stands at its column: {rect:?}");
+            assert_eq!(rect.height(), 600.0);
+            widths.push(rect.width());
+            assert!(d.hit(&Hit::Icon(1)).is_some());
+        }
+        assert!(widths.is_sorted(), "{widths:?}");
+        assert!(widths.iter().filter(|w| **w < 239.0).count() > 6, "over several frames: {widths:?}");
+        assert_eq!(widths.last(), Some(&240.0));
+        // Fast at first: more than half the way in half the time.
+        assert!(widths.get(5).is_some_and(|w| *w > 120.0), "{widths:?}");
+
+        d.move_to(canvas);
         d.step(Vec::new());
+        assert_eq!(open(&d), None);
+        let area = |d: &Driver| d.ctx.memory(|m| m.area_rect(d.id.with("flyout"))).map_or(0.0, |r| r.width());
+        let mut going = Vec::new();
+        for _ in 0..6 {
+            d.step(Vec::new());
+            going.push(area(&d));
+        }
+        assert!(going.is_sorted_by(|a, b| a >= b) && going.last().is_some_and(|w| *w < 120.0), "back in: {going:?}");
+        // Called back on the way, it goes on from where it is.
+        let before = area(&d);
+        d.click(two);
+        d.step(Vec::new());
+        let after = flyout_rect::<u32>(&d.ctx, d.id).map_or(0.0, |r| r.width());
+        assert!(after > 0.0 && after < 240.0 && (after - before).abs() < 120.0, "{before} {after}");
+        d.move_to(canvas);
+        pass(&mut d, 1.0);
+        let layer = egui::LayerId::new(egui::Order::Middle, d.id.with("flyout"));
+        assert_ne!(d.ctx.layer_id_at(pos2((edge - 400.0f32).signum() * -100.0 + edge, 300.0)), Some(layer), "gone");
+    }
+}
+
+#[test]
+fn a_flyout_can_leave_out_its_tabs() {
+    let mut d = DockDriver::new(docked(&[&[1, 2], &[3]], true), Content).with_style(|style| {
+        style.flyout_open_delay = Some(OPEN);
+        style.flyout_tabs = false;
+    });
+    for panel in [2, 1] {
+        d.click(hit(&d, Hit::Icon(panel)).center());
+        d.settle();
+        assert_eq!(open(&d), Some(panel));
+        assert!(d.hit(&Hit::Tab(panel)).is_none() && d.hit(&Hit::DragBar(panel)).is_none());
+        assert!(texts(&d).iter().any(|t| t == "Body"));
     }
 }
 
